@@ -173,7 +173,7 @@ def test_sparse_bins_merge_without_discarding_rows():
 def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monkeypatch):
     import yaml
     from duodose.validation import runner
-    from duodose.utils import read_json
+    from duodose.utils import read_json, load_checkpoint, sha256_file
 
     source = corpus()
     configs = []
@@ -230,6 +230,12 @@ def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monk
     assert "baseline_folds_matched" not in pd.read_csv(output / "report/per_fold.csv")
     results = [read_json(p) for p in output.glob("*/*/repeat_*/fold_*/*/result.json")]
     assert all(r["metrics"]["encoder_unchanged"] for r in results)
+    assert not list(output.rglob("last.pt"))
+    assert not list(output.rglob("epoch_*.pt"))
+    for checkpoint in output.glob("*/*/repeat_*/fold_*/*/vae/best.pt"):
+        selected = load_checkpoint(checkpoint)
+        assert selected["vae_encoder_only"]
+        assert all(name.startswith("encoder.") for name in selected["model_state"])
     for dataset in ["AstraZeneca–DREAM", "ONeil-Merck", "NCI-ALMANAC"]:
         original = read_json(
             output / dataset / "permutation/repeat_000/fold_0000/original/result.json"
@@ -241,6 +247,24 @@ def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monk
             original["metrics"]["encoder_state_sha256"]
             == modified["metrics"]["encoder_state_sha256"]
         )
+    # Once finalized, every split must resume without re-entering training.
+    # All tables, metadata and rendered PNGs regenerate exactly from the same
+    # predictions, even though neither stage has a last.pt anymore.
+    report_hashes = {
+        path.name: sha256_file(path)
+        for path in (output / "report").iterdir()
+        if path.suffix in {".csv", ".md", ".tex", ".png", ".json"}
+    }
+
+    def reject_training(*args, **kwargs):
+        raise AssertionError("A finalized split must not train again")
+
+    monkeypatch.setattr(runner, "train_stage", reject_training)
+    assert runner.run_validation(suite, output, resume=True) == complete
+    assert all(
+        sha256_file(output / "report" / name) == digest for name, digest in report_hashes.items()
+    )
+    assert completed_path.stat().st_mtime_ns == timestamp
     # Tampering cannot be silently accepted as a completed cached result.
     prediction = completed_path.parent / "predictions.parquet"
     with prediction.open("ab") as handle:
@@ -347,3 +371,233 @@ def test_weighted_likelihood_changes_only_training_objective():
     assert torch.allclose(
         _loss(model, batch, "model", 1.0, validation=True)["loss"], per_row.mean()
     )
+
+
+@pytest.fixture
+def split_run_context(tmp_path):
+    from duodose.config import config_from_dict
+
+    c, s = corpus(), settings()
+    s.update(
+        benchmarks=["warm_full"], repetitions=1, baselines=["training_mean", "inhibition_ridge"]
+    )
+    config = config_from_dict(
+        {
+            "dataset_root": str(tmp_path / "dataset"),
+            "threads": 1,
+            "features": {"n_genes": 4},
+            "vae": {"hidden_dims": [4], "latent_dim": 2},
+            "model": {
+                "encoder_dim": 2,
+                "encoder_hidden_dim": 4,
+                "mf_dim": 2,
+                "deep_hidden_dims": [4],
+                "deep_dim": 4,
+                "mixture_components": 1,
+            },
+            "vae_training": {"epochs": 1, "batch_size": 16, "checkpoint_every_epochs": 1},
+            "training": {"epochs": 1, "batch_size": 128, "checkpoint_every_epochs": 1},
+        }
+    )
+    split = next(benchmark_splits(c.rows, s))
+    return c, split, config, s, tmp_path / "split", Evaluator(c.grid)
+
+
+@pytest.fixture
+def committed_split_with_restarts(split_run_context, monkeypatch):
+    from duodose.validation import runner
+
+    finalize = runner.finalize_completed_split
+    monkeypatch.setattr(
+        runner, "finalize_completed_split", lambda directory, expected=None: expected
+    )
+    runner.execute_split(*split_run_context)
+    monkeypatch.setattr(runner, "finalize_completed_split", finalize)
+    return split_run_context[4]
+
+
+def test_completed_split_cleanup_is_verified_idempotent_and_keeps_selected_models(
+    committed_split_with_restarts,
+):
+    from duodose.utils import read_json, sha256_file
+    from duodose.validation.runner import finalize_completed_split
+
+    directory = committed_split_with_restarts
+    result = read_json(directory / "result.json")
+    before = {name: sha256_file(directory / name) for name in result["artifacts"]}
+    timestamp = (directory / "result.json").stat().st_mtime_ns
+    assert all((directory / stage / "last.pt").is_file() for stage in ("vae", "model"))
+    assert finalize_completed_split(directory, expected=result) == result
+    assert finalize_completed_split(directory) == result
+    assert all(not (directory / stage / "last.pt").exists() for stage in ("vae", "model"))
+    assert all(sha256_file(directory / name) == digest for name, digest in before.items())
+    assert (directory / "result.json").stat().st_mtime_ns == timestamp
+
+
+@pytest.mark.parametrize(
+    "artifact",
+    ["predictions.parquet", "vae/best.pt", "model/best.pt", "baseline_training_mean.parquet"],
+)
+def test_failed_artifact_verification_never_prunes_restarts(
+    committed_split_with_restarts, artifact
+):
+    from duodose.utils import sha256_file
+    from duodose.validation.runner import finalize_completed_split
+
+    directory = committed_split_with_restarts
+    before = {stage: sha256_file(directory / stage / "last.pt") for stage in ("vae", "model")}
+    with (directory / artifact).open("ab") as handle:
+        handle.write(b"tamper")
+    with pytest.raises(ValueError, match="artifact changed"):
+        finalize_completed_split(directory)
+    assert all(
+        sha256_file(directory / stage / "last.pt") == digest for stage, digest in before.items()
+    )
+
+
+def test_incomplete_artifact_inventory_never_prunes_restarts(committed_split_with_restarts):
+    from duodose.utils import atomic_json, read_json
+    from duodose.validation.runner import finalize_completed_split
+
+    directory = committed_split_with_restarts
+    result = read_json(directory / "result.json")
+    result["artifacts"].pop("model/best.pt")
+    atomic_json(directory / "result.json", result)
+    with pytest.raises(ValueError, match="incomplete artifact inventory"):
+        finalize_completed_split(directory)
+    assert all((directory / stage / "last.pt").is_file() for stage in ("vae", "model"))
+
+
+def test_cleanup_requires_committed_result(committed_split_with_restarts):
+    from duodose.validation.runner import finalize_completed_split
+
+    directory = committed_split_with_restarts
+    (directory / "result.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        finalize_completed_split(directory)
+    assert all((directory / stage / "last.pt").is_file() for stage in ("vae", "model"))
+
+
+def test_cleanup_interruption_between_unlinks_is_recoverable(
+    committed_split_with_restarts, monkeypatch
+):
+    from pathlib import Path
+    from duodose.utils import read_json
+    from duodose.validation.runner import finalize_completed_split
+
+    directory = committed_split_with_restarts
+    expected = read_json(directory / "result.json")
+    unlink = Path.unlink
+
+    def interrupt_after_first_unlink(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if path == directory / "vae/last.pt":
+            raise OSError("interrupted cleanup")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", interrupt_after_first_unlink)
+        with pytest.raises(OSError, match="interrupted cleanup"):
+            finalize_completed_split(directory)
+    assert not (directory / "vae/last.pt").exists()
+    assert (directory / "model/last.pt").is_file()
+    assert finalize_completed_split(directory) == expected
+    assert not (directory / "model/last.pt").exists()
+
+
+def test_failed_result_publication_preserves_restarts_and_resumes_without_updates(
+    split_run_context, monkeypatch
+):
+    import torch
+    from duodose.validation import runner
+    from duodose.utils import sha256_file
+
+    directory = split_run_context[4]
+    writer = runner.atomic_json
+
+    def fail_result(path, result):
+        if path.name == "result.json":
+            raise OSError("result publication interrupted")
+        writer(path, result)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "atomic_json", fail_result)
+        with pytest.raises(OSError, match="result publication interrupted"):
+            runner.execute_split(*split_run_context)
+    assert not (directory / "result.json").exists()
+    assert all((directory / stage / "last.pt").is_file() for stage in ("vae", "model"))
+    before = {stage: sha256_file(directory / stage / "best.pt") for stage in ("vae", "model")}
+
+    def reject_updates(*args, **kwargs):
+        raise AssertionError("Completed stages must not perform another optimizer update")
+
+    monkeypatch.setattr(torch.optim.Adam, "step", reject_updates)
+    runner.execute_split(*split_run_context)
+    assert all(
+        sha256_file(directory / stage / "best.pt") == digest for stage, digest in before.items()
+    )
+    assert all(not (directory / stage / "last.pt").exists() for stage in ("vae", "model"))
+
+
+def test_interrupted_split_retains_full_restarts_and_matches_uninterrupted_predictions(
+    split_run_context, monkeypatch
+):
+    from duodose.validation import runner
+    from duodose.utils import load_checkpoint
+    from duodose.training import _state_fingerprint
+
+    c, split, config, s, directory, evaluator = split_run_context
+    train = runner.train_stage
+
+    def interrupt_main(*args, **kwargs):
+        if args[3] == "model":
+            kwargs["stop_after_steps"] = 1
+        return train(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "train_stage", interrupt_main)
+        assert runner.execute_split(*split_run_context) is None
+    assert not (directory / "result.json").exists()
+    assert all((directory / stage / "last.pt").is_file() for stage in ("vae", "model"))
+    assert any(
+        name.startswith("decoder.")
+        for name in load_checkpoint(directory / "vae/last.pt")["model_state"]
+    )
+    assert load_checkpoint(directory / "vae/best.pt")["vae_encoder_only"]
+    resumed = runner.execute_split(*split_run_context)
+    reference_dir = directory.with_name("uninterrupted")
+    reference = runner.execute_split(c, split, config, s, reference_dir, evaluator)
+    assert resumed["metrics"] == reference["metrics"]
+    assert _state_fingerprint(
+        load_checkpoint(directory / "model/best.pt")["model_state"]
+    ) == _state_fingerprint(load_checkpoint(reference_dir / "model/best.pt")["model_state"])
+    pd.testing.assert_frame_equal(
+        pd.read_parquet(directory / "predictions.parquet"),
+        pd.read_parquet(reference_dir / "predictions.parquet"),
+        check_exact=True,
+    )
+    assert not list(directory.rglob("last.pt"))
+    assert not list(directory.rglob("epoch_*.pt"))
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing_metrics", "short_curve", "unverified_encoder", "nonfinite_metric"]
+)
+def test_invalid_completion_record_never_prunes_restarts(committed_split_with_restarts, damage):
+    import json
+    from duodose.utils import read_json
+    from duodose.validation.runner import finalize_completed_split
+
+    directory = committed_split_with_restarts
+    result = read_json(directory / "result.json")
+    if damage == "missing_metrics":
+        result.pop("metrics")
+    elif damage == "short_curve":
+        result["metrics"]["tpr"] = [0.0]
+    elif damage == "unverified_encoder":
+        result["metrics"]["encoder_unchanged"] = False
+    else:
+        result["metrics"]["mae_log2"] = float("nan")
+    (directory / "result.json").write_text(json.dumps(result))
+    with pytest.raises(ValueError):
+        finalize_completed_split(directory)
+    assert all((directory / stage / "last.pt").is_file() for stage in ("vae", "model"))

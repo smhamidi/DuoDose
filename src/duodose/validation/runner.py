@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader
 from sklearn.linear_model import Ridge
 
 from ..config import load_config
-from ..data import _atomic_npz, _atomic_parquet, extract_expression
+from ..data import _atomic_npz, _atomic_parquet, _verify_files, extract_expression
 from ..models import DuoDoseModel
 from ..preprocess import preprocess_sources
 from ..training import _state_fingerprint, train_stage
@@ -35,6 +35,16 @@ from .splits import audit_split, benchmark_splits, inhibition_bins, stratified_f
 
 LOGGER = logging.getLogger(__name__)
 BENCHMARKS = ["warm_ic50", "warm_full", "cold_drug", "cold_cell", "cold_pair", "permutation"]
+SPLIT_ARTIFACTS = (
+    "predictions.parquet",
+    "split_indices.npz",
+    "split.json",
+    "leakage_audit.json",
+    "expression_transform.npz",
+    "extra_transforms.json",
+    "vae/best.pt",
+    "model/best.pt",
+)
 DEFAULTS = dict(
     seed=42,
     benchmarks=BENCHMARKS,
@@ -295,16 +305,7 @@ def execute_split(corpus, split, config, settings, directory: Path, evaluator: E
             baseline_files.append(filename)
             baselines[name] = baseline_metrics
     _atomic_parquet(directory / "predictions.parquet", frame)
-    paths = [
-        "predictions.parquet",
-        "split_indices.npz",
-        "split.json",
-        "leakage_audit.json",
-        "expression_transform.npz",
-        "extra_transforms.json",
-        "vae/best.pt",
-        "model/best.pt",
-    ] + baseline_files
+    paths = [*SPLIT_ARTIFACTS, *baseline_files]
     result = {
         "dataset": config.dataset_name,
         "benchmark": split.benchmark,
@@ -320,6 +321,65 @@ def execute_split(corpus, split, config, settings, directory: Path, evaluator: E
         **split.metadata,
     }
     atomic_json(directory / "result.json", result)
+    finalize_completed_split(directory, expected=result)
+    return result
+
+
+def finalize_completed_split(directory: Path, *, expected: dict | None = None) -> dict:
+    """Verify committed results before pruning only completed-split last.pt files.
+
+    Called on publication and on resume. If interrupted between the two unlinks,
+    the result remains authoritative and a later resume finishes cleanup without
+    re-entering either training stage. Nothing is removed on verification failure.
+    """
+    result = read_json(directory / "result.json")
+    required_fields = {
+        "dataset",
+        "benchmark",
+        "repetition",
+        "fold",
+        "variant",
+        "metrics",
+        "artifacts",
+    }
+    if not isinstance(result, dict) or not required_fields <= result.keys():
+        raise ValueError(f"Completed split result is incomplete: {directory}")
+    # Canonical encoding rejects nonfinite numbers accepted by permissive JSON
+    # readers. A malformed completion record must never authorize deletion.
+    identity = fingerprint(result)
+    if expected is not None and identity != fingerprint(expected):
+        raise ValueError(f"Completed split result changed: {directory}")
+    required_metrics = {
+        f"{metric}_{scale}"
+        for metric in ("mae", "mse", "rmse", "r2")
+        for scale in ("log2", "original")
+    } | {"n", "accuracy_pct", "dev_x", "dev_50", "tolerances", "tpr"}
+    baselines = result.get("baselines", {})
+    if not isinstance(baselines, dict):
+        raise ValueError(f"Completed split baseline results are invalid: {directory}")
+    for metrics in (result["metrics"], *baselines.values()):
+        if not isinstance(metrics, dict) or not required_metrics <= metrics.keys():
+            raise ValueError(f"Completed split metrics are incomplete: {directory}")
+        if any(
+            not isinstance(metrics[key], list) or len(metrics[key]) != 10
+            for key in ("tolerances", "tpr")
+        ):
+            raise ValueError(f"Completed split coverage curve is incomplete: {directory}")
+    if result["metrics"].get("encoder_unchanged") is not True:
+        raise ValueError(f"Completed split lacks verified frozen encoder evidence: {directory}")
+    artifacts = result.get("artifacts", {})
+    required = set(SPLIT_ARTIFACTS) | {f"baseline_{name}.parquet" for name in baselines}
+    if not isinstance(artifacts, dict) or not required <= artifacts.keys():
+        raise ValueError(f"Completed split has an incomplete artifact inventory: {directory}")
+    try:
+        _verify_files(directory, artifacts, "Completed split")
+    except ValueError as exc:
+        raise ValueError(f"Completed split artifact changed: {directory}") from exc
+    for stage in ("vae", "model"):
+        last = directory / stage / "last.pt"
+        if last.exists():
+            last.unlink(missing_ok=True)
+            LOGGER.info("Removed verified completed-split restart checkpoint %s", last)
     return result
 
 
@@ -423,12 +483,7 @@ def run_validation(
             directory = dataset_dir / split.name
             result_path = directory / "result.json"
             if result_path.exists():
-                saved = read_json(result_path)
-                if any(
-                    not (directory / name).is_file() or sha256_file(directory / name) != digest
-                    for name, digest in saved["artifacts"].items()
-                ):
-                    raise ValueError(f"Completed split artifact changed: {directory}")
+                finalize_completed_split(directory)
                 completed += 1
                 continue
             if max_splits is not None and executed >= max_splits:
