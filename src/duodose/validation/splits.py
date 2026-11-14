@@ -119,6 +119,19 @@ def audit_split(rows: pd.DataFrame, split: Split, width: float) -> dict:
     return {"counts": counts, "max_train_test_bin_fraction_difference": delta}
 
 
+def _held_out_entities(entities, limit: int | None, seed: int):
+    """Sample identities before training, preserving their full-suite fold numbers."""
+    entities = sorted(entities)
+    if limit is None:
+        return list(enumerate(entities))
+    if type(limit) is not int or not 1 <= limit <= len(entities):
+        raise ValueError(
+            f"Cold benchmark limit must be between 1 and {len(entities)} available identities"
+        )
+    chosen = np.sort(np.random.default_rng(seed).choice(len(entities), limit, replace=False))
+    return [(int(k), entities[k]) for k in chosen]
+
+
 def benchmark_splits(rows: pd.DataFrame, settings: dict) -> Iterator[Split]:
     n = len(rows)
     all_indices = np.arange(n)
@@ -150,6 +163,10 @@ def benchmark_splits(rows: pd.DataFrame, settings: dict) -> Iterator[Split]:
             split_seed = r if benchmark == "warm_full" else seed
             mapping = stratification_labels(bins, 5, policy)[1]
             for k, (train, test) in enumerate(stratified_folds(bins, 5, split_seed, policy)):
+                if benchmark == "permutation" and k >= (
+                    settings.get("permutation_fold_limit") or 5
+                ):
+                    break
                 yield Split(
                     benchmark,
                     r,
@@ -169,11 +186,12 @@ def benchmark_splits(rows: pd.DataFrame, settings: dict) -> Iterator[Split]:
                         metadata={"stratification_bin_mapping": mapping, "split_seed": split_seed},
                     )
     if "cold_drug" in selected:
-        for k, drug in enumerate(sorted(set(rows.drug_a) | set(rows.drug_b))):
+        drugs = set(rows.drug_a) | set(rows.drug_b)
+        for k, drug in _held_out_entities(drugs, settings.get("cold_drug_limit"), seed):
             mask = (rows.drug_a.eq(drug) | rows.drug_b.eq(drug)).to_numpy()
             yield Split("cold_drug", 0, k, all_indices[~mask], all_indices[mask], held_out=drug)
     if "cold_cell" in selected:
-        for k, cell in enumerate(sorted(set(rows.cell_id))):
+        for k, cell in _held_out_entities(set(rows.cell_id), settings.get("cold_cell_limit"), seed):
             mask = rows.cell_id.eq(cell).to_numpy()
             yield Split("cold_cell", 0, k, all_indices[~mask], all_indices[mask], held_out=cell)
     if "cold_pair" in selected:

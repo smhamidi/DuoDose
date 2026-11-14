@@ -284,6 +284,25 @@ explicit partial run. See [the validation protocol](docs/validation.md) for
 the official 50-repetition warm-start protocol (split seeds 0–49), leakage
 checks, group feasibility policies, combined cell metadata inputs and outputs.
 
+For preliminary model assessment, the separate suites below run all six
+benchmarks with one five-fold run per warm benchmark, five sampled cold drugs,
+five sampled cold cells, five cold-pair folds, and two matched permutation folds
+(original and modified data in each):
+
+```bash
+uv run --locked duodose validate --suite configs/validation_preliminary_astra_zeneca.yaml --output runs/preliminary_astra_zeneca --resume
+uv run --locked duodose validate --suite configs/validation_preliminary_oneil.yaml --output runs/preliminary_oneil --resume
+uv run --locked duodose validate --suite configs/validation_preliminary_nci_almanac.yaml --output runs/preliminary_nci_almanac --resume
+```
+
+Each command runs 29 split experiments, each with a fresh VAE and main model,
+and saves the complete figures, tables and baseline comparisons in `report/`.
+Cold identities are sampled without replacement using seed 42 and recorded in
+the plan and report. Training settings, metrics and leakage checks are the same
+as the full suites. See [the preliminary protocol](docs/validation.md#preliminary-model-assessment)
+for details and the combined three-dataset command. The full suites above
+retain the official 50-repetition protocol.
+
 Validation storage retains both selected models and all benchmark results. The
 selected VAE becomes encoder-only after Stage 1. After a split's final result
 and every referenced artifact verify, its two restart checkpoints are removed;

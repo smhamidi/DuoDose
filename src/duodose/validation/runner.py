@@ -49,6 +49,9 @@ DEFAULTS = dict(
     seed=42,
     benchmarks=BENCHMARKS,
     repetitions=50,
+    cold_drug_limit=None,
+    cold_cell_limit=None,
+    permutation_fold_limit=None,
     inhibition_bin_width=0.05,
     sparse_bins="merge_adjacent",
     pair_ineligible="train_only",
@@ -88,6 +91,12 @@ def load_suite(path: Path) -> dict:
     ):
         if type(settings[key]) is not int or settings[key] < minimum:
             raise ValueError(f"{key} must be an integer >= {minimum}")
+    for key in ("cold_drug_limit", "cold_cell_limit", "permutation_fold_limit"):
+        limit = settings[key]
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ValueError(f"{key} must be null or a positive integer")
+    if (settings["permutation_fold_limit"] or 5) > 5:
+        raise ValueError("permutation_fold_limit cannot exceed the five matched folds")
     if (
         not isinstance(settings["benchmarks"], list)
         or not settings["benchmarks"]
@@ -431,6 +440,8 @@ def run_validation(
         atomic_json(lineage_path, corpus.lineage)
         # Preflight every planned split before spending any training time on this dataset.
         counts = {}
+        held_out = {"cold_drug": [], "cold_cell": []}
+        permutation_folds = []
         for split in benchmark_splits(corpus.rows, settings):
             audit_split(corpus.rows, split, settings["inhibition_bin_width"])
             labels = inhibition_bins(
@@ -452,11 +463,24 @@ def run_validation(
                 )
             )
             counts[split.benchmark] = counts.get(split.benchmark, 0) + 1
+            if split.benchmark in held_out:
+                held_out[split.benchmark].append(split.held_out)
+            if split.benchmark == "permutation" and split.variant == "original":
+                permutation_folds.append(split.fold)
         inventory.append(
             {
                 "dataset": config.dataset_name,
                 "splits": counts,
                 "records": len(corpus.rows),
+                "cold_drug": {
+                    "available": len(set(corpus.rows.drug_a) | set(corpus.rows.drug_b)),
+                    "selected": held_out["cold_drug"],
+                },
+                "cold_cell": {
+                    "available": corpus.rows.cell_id.nunique(),
+                    "selected": held_out["cold_cell"],
+                },
+                "permutation_matched_folds": permutation_folds,
             }
         )
         planned += sum(counts.values())

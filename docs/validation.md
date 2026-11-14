@@ -54,6 +54,75 @@ duodose validation-report --suite runs/validation --output runs/validation/repor
 The report command can describe a partial suite; its manifest records completed
 split counts. A complete suite automatically generates its report.
 
+## Preliminary model assessment
+
+The preliminary suites assess model quality across every dataset and benchmark
+before the full protocol. They use the same model classes, dataset processing,
+epoch budgets, early stopping, train-only preprocessing, weighted loss,
+two-stage training, leakage assertions, evaluator and reporting as the full
+suites. Only the number of repetitions and held-out identities/folds changes.
+
+| Benchmark | Preliminary scope per dataset | Split experiments |
+| --- | --- | --- |
+| Warm IC50 | One complete five-fold partition of the IC50 subset, seed 0; all other ranges remain in training | 5 |
+| Warm full range | One complete stratified five-fold partition, seed 0 | 5 |
+| Cold drug | Five distinct sampled drugs; each split holds out every record containing that drug | 5 |
+| Cold cell line | Five distinct sampled cells; each split holds out every record of that cell | 5 |
+| Cold drug pair | One complete stratified grouped five-fold partition of eligible pairs | 5 |
+| Drug-order permutation | Folds 0 and 1 from the usual stratified five-fold partition, seed 42; original and half-swapped data trained separately on identical indices | 4 |
+
+This totals **29 split experiments per dataset**, with 58 stage trainings
+(29 fresh VAEs and 29 fresh main models). Across three datasets the total is
+87 split experiments and 174 stage trainings. Two matched permutation folds
+means four split experiments; it does not switch to two-fold CV.
+
+Run these commands sequentially, from the repository root:
+
+```bash
+uv run --locked duodose validate --suite configs/validation_preliminary_astra_zeneca.yaml --output runs/preliminary_astra_zeneca --resume
+uv run --locked duodose validate --suite configs/validation_preliminary_oneil.yaml --output runs/preliminary_oneil --resume
+uv run --locked duodose validate --suite configs/validation_preliminary_nci_almanac.yaml --output runs/preliminary_nci_almanac --resume
+```
+
+Or run the same scope for all three datasets sequentially with combined reports:
+
+```bash
+uv run --locked duodose validate --suite configs/validation_preliminary.yaml --output runs/preliminary --resume
+```
+
+Both fresh and interrupted runs accept these commands. Separate preliminary
+outputs keep the frozen full-suite results distinct. Each dataset command
+automatically produces its tables, figures, predictions, selected checkpoints,
+leakage audits and baseline comparisons, including all ten tolerance steps.
+Boxplots contain one box with the five fold scores for the single repetition.
+
+`cold_drug_limit: 5` and `cold_cell_limit: 5` uniformly sample identities without
+replacement using the suite seed (42). Sampling occurs before training, without
+using model results. Selection is deterministic on resume. Each selected identity
+keeps its full-suite fold number and is held out completely, so cold leakage
+rules are unchanged. `plan.json` and `report/report.json` record the available
+identity counts, selected identities, and permutation fold IDs. A requested cold
+limit larger than the available cohort fails before training.
+
+`permutation_fold_limit: 2` selects the first two matched folds of the fixed
+five-fold partition. Both variants retain the same model seed, train/test indices
+and exactly half-swapped records. The swap mask is fixed across the matched folds.
+Five cold-pair folds test every eligible unordered pair once while preserving
+the original train-only policy for ineligible pairs.
+
+Single-repetition warm tables report the mean and sample SD across the five
+fold scores, with `Units: 5` and `Aggregation: folds (single repetition)`.
+This applies to regression, classification, warm-versus-cold and baseline
+tables. Cold tables aggregate the five selected identities/group folds;
+permutation tables aggregate two folds per variant. Raw per-fold and
+per-repetition CSVs remain available. Multiple-repetition suites continue to
+aggregate repetition means, as required by the official protocol.
+
+The existing `validation*.yaml` full suites retain 50 warm repetitions and
+exhaustive cold-drug/cell testing. The three limits default to `null`, so existing
+suite files keep their full scope. Preliminary results cover the explicitly
+selected cold entities rather than the exhaustive leave-one-entity-out cohort.
+
 ## Training and leakage control
 
 Every outer split constructs its own raw-input adapter. No globally pretrained
@@ -191,7 +260,9 @@ those 50 means. Raw fold scores and repetition means are both saved.
 This repeated-CV procedure is the official comparison protocol for
 ComplexMatrixComb and other papers. No external test-fold assignment file is
 required or accepted. Lower repetition counts are configurable for integration
-checks; the configuration and report record the actual repetition count.
+checks and preliminary assessment; the configuration and report record the
+actual repetition count. With one repetition, tables report mean and sample
+SD across folds; variation across repetitions requires multiple repetitions.
 
 The publication figure layouts follow the
 [ComplexMatrixComb article](https://pmc.ncbi.nlm.nih.gov/articles/PMC13693093/),

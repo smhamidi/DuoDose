@@ -1,0 +1,23 @@
+# Preliminary DuoDose validation; full suites remain in validation*.yaml.
+# One warm repetition, five cold drugs/cells/pair folds, two paired order folds.
+settings:
+  seed: 42
+  benchmarks: [warm_ic50, warm_full, cold_drug, cold_cell, cold_pair, permutation]
+  repetitions: 1  # One five-fold run per warm benchmark, split seed 0.
+  cold_drug_limit: 5  # Sample identities without replacement using seed 42.
+  cold_cell_limit: 5
+  permutation_fold_limit: 2  # First two folds of the stratified five-fold partition.
+  inhibition_bin_width: 0.05
+  sparse_bins: merge_adjacent
+  pair_ineligible: train_only
+  pair_folds: 5
+  pair_split_seed: 42
+  inner_folds: 5
+  weighted_loss: true
+  cell_features: expression
+  grid_scale: original
+  tolerance: 0.05
+  tolerances: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10]
+  baselines: [training_mean, inhibition_ridge]
+datasets:
+  - config: configs/astra_zeneca.yaml

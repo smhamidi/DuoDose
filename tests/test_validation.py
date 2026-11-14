@@ -1,6 +1,8 @@
 """Scientific validation contracts independent of trained model performance."""
 
 import copy
+from itertools import combinations
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -27,10 +29,11 @@ def settings(**updates):
     )
 
 
-def corpus():
+def corpus(drug_count=3):
     rows = []
+    drugs = [f"d{i}" for i in range(drug_count)]
     for cell in range(6):
-        for a, b in (("d0", "d1"), ("d0", "d2"), ("d1", "d2")):
+        for a, b in combinations(drugs, 2):
             for j, inhibition in enumerate([0.12, 0.32, 0.47, 0.52, 0.72, 0.92] * 5):
                 rows.append(
                     dict(
@@ -55,8 +58,8 @@ def corpus():
         raw,
         [f"g{i}" for i in range(8)],
         [f"id{i}" for i in range(6)],
-        ["d0", "d1", "d2"],
-        np.eye(3, dtype=np.float32),
+        drugs,
+        np.eye(drug_count, dtype=np.float32),
         {"synthetic": True},
     )
 
@@ -75,6 +78,126 @@ def test_all_split_contracts_and_paired_permutation_indices():
         np.testing.assert_array_equal(a.test, b.test)
     with pytest.raises(AssertionError, match="overlap"):
         audit_split(c.rows, Split("warm_full", 0, 0, np.array([0]), np.arange(len(c.rows))), 0.1)
+
+
+def test_preliminary_splits_preserve_full_partitions_and_select_identities_reproducibly():
+    from collections import Counter
+    from duodose.validation.runner import load_suite
+
+    rows = corpus(drug_count=6).rows
+    s = load_suite(Path("configs/validation_preliminary.yaml"))["settings"]
+    preliminary = list(benchmark_splits(rows, s))
+    assert Counter(p.benchmark for p in preliminary) == {
+        "warm_ic50": 5,
+        "warm_full": 5,
+        "cold_drug": 5,
+        "cold_cell": 5,
+        "cold_pair": 5,
+        "permutation": 4,
+    }
+    full_settings = {
+        **s,
+        "cold_drug_limit": None,
+        "cold_cell_limit": None,
+        "permutation_fold_limit": None,
+    }
+    full = {p.name: p for p in benchmark_splits(rows, full_settings)}
+    for p, repeated in zip(preliminary, benchmark_splits(rows, s)):
+        audit_split(rows, p, s["inhibition_bin_width"])
+        assert p.name == repeated.name and p.held_out == repeated.held_out
+        np.testing.assert_array_equal(p.train, repeated.train)
+        np.testing.assert_array_equal(p.test, repeated.test)
+        # Limits select full protocols' existing partitions, never subsample records.
+        np.testing.assert_array_equal(p.train, full[p.name].train)
+        np.testing.assert_array_equal(p.test, full[p.name].test)
+    for benchmark in ("warm_full", "cold_pair"):
+        tests = np.concatenate([p.test for p in preliminary if p.benchmark == benchmark])
+        np.testing.assert_array_equal(np.sort(tests), np.arange(len(rows)))
+    other_seed = list(benchmark_splits(rows, {**s, "seed": 43}))
+    for benchmark in ("cold_drug", "cold_cell"):
+        chosen = {p.held_out for p in preliminary if p.benchmark == benchmark}
+        others = {p.held_out for p in other_seed if p.benchmark == benchmark}
+        assert len(chosen) == 5 and chosen != others
+        assert chosen != {f"{'d' if benchmark == 'cold_drug' else 'c'}{k}" for k in range(5)}
+    permutation = [p for p in preliminary if p.benchmark == "permutation"]
+    assert [p.fold for p in permutation] == [0, 0, 1, 1]
+    assert [p.variant for p in permutation] == ["original", "modified"] * 2
+
+
+def test_all_preliminary_configs_agree_and_full_suites_remain_unlimited():
+    from duodose.validation.runner import load_suite
+
+    shared = load_suite(Path("configs/validation_preliminary.yaml"))
+    names = ["astra_zeneca", "oneil", "nci_almanac"]
+    assert shared["datasets"] == [{"config": f"configs/{name}.yaml"} for name in names]
+    for name in [None, *names]:
+        suffix = f"_{name}" if name else ""
+        preliminary = load_suite(Path(f"configs/validation_preliminary{suffix}.yaml"))
+        full = load_suite(Path(f"configs/validation{suffix}.yaml"))
+        assert preliminary["settings"] == shared["settings"]
+        assert preliminary["datasets"] == full["datasets"]
+        for key in ("cold_drug_limit", "cold_cell_limit", "permutation_fold_limit"):
+            assert full["settings"][key] is None
+        assert full["settings"]["repetitions"] == 50
+        unchanged = set(full["settings"]) - {
+            "repetitions",
+            "cold_drug_limit",
+            "cold_cell_limit",
+            "permutation_fold_limit",
+        }
+        assert all(preliminary["settings"][k] == full["settings"][k] for k in unchanged)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("cold_drug_limit", 0),
+        ("cold_drug_limit", True),
+        ("cold_cell_limit", -1),
+        ("cold_cell_limit", 2.5),
+        ("permutation_fold_limit", 0),
+        ("permutation_fold_limit", 6),
+    ],
+)
+def test_invalid_preliminary_limits_fail_before_training(tmp_path, key, value):
+    import yaml
+    from duodose.validation.runner import load_suite
+
+    path = tmp_path / "suite.yaml"
+    path.write_text(yaml.safe_dump({"settings": {key: value}, "datasets": [{"config": "unused"}]}))
+    with pytest.raises(ValueError, match=key):
+        load_suite(path)
+
+
+def test_preliminary_cold_limit_cannot_silently_drop_missing_identities():
+    s = settings()
+    s.update(benchmarks=["cold_drug"], cold_drug_limit=5)
+    with pytest.raises(ValueError, match="3 available identities"):
+        list(benchmark_splits(corpus().rows, s))
+
+
+@pytest.mark.parametrize("repetitions", [1, 2])
+def test_warm_summary_retains_undefined_r2_for_single_and_repeated_cv(repetitions):
+    from duodose.validation.visualize_and_report import METRICS, _format, _summary_units
+
+    frame = pd.DataFrame(
+        [
+            {
+                "benchmark": "warm_full",
+                "repetition": r,
+                "fold": k,
+                **{m: None if m.startswith("r2_") else float(k) for m in METRICS},
+            }
+            for r in range(repetitions)
+            for k in range(5)
+        ]
+    )
+    units, _ = _summary_units(frame)
+    assert len(units) == (5 if repetitions == 1 else 2)
+    for scale in ("log2", "original"):
+        assert units[f"r2_{scale}"].isna().all()
+        assert _format(units[f"r2_{scale}"]) == "undefined"
+    assert units.mae_log2.mean() == 2
 
 
 def test_evaluator_pair_sums_original_scale_and_matrix_response_mapping():
@@ -170,12 +293,15 @@ def test_sparse_bins_merge_without_discarding_rows():
         stratified_folds(labels, 5, 42, "error")
 
 
-def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monkeypatch):
+@pytest.mark.parametrize("preliminary", [False, True], ids=["full", "preliminary"])
+def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(
+    tmp_path, monkeypatch, preliminary
+):
     import yaml
     from duodose.validation import runner
     from duodose.utils import read_json, load_checkpoint, sha256_file
 
-    source = corpus()
+    source = corpus(drug_count=6 if preliminary else 3)
     configs = []
     for name in ["AstraZeneca–DREAM", "ONeil-Merck", "NCI-ALMANAC"]:
         path = tmp_path / (name + ".yaml")
@@ -202,10 +328,15 @@ def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monk
         )
         configs.append({"config": str(path)})
     suite = tmp_path / "validation.yaml"
+    suite_settings = (
+        runner.load_suite(Path("configs/validation_preliminary.yaml"))["settings"]
+        if preliminary
+        else {"repetitions": 2, "inhibition_bin_width": 0.1, "pair_folds": 3}
+    )
     suite.write_text(
         yaml.safe_dump(
             {
-                "settings": {"repetitions": 2, "inhibition_bin_width": 0.1, "pair_folds": 3},
+                "settings": suite_settings,
                 "datasets": configs,
             }
         )
@@ -218,15 +349,43 @@ def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monk
     timestamp = completed_path.stat().st_mtime_ns
     complete = runner.run_validation(suite, output, resume=True)
     assert complete["status"] == "complete"
-    assert complete["completed"] == 3 * (10 + 10 + 3 + 6 + 3 + 10)
+    assert complete["completed"] == 3 * (29 if preliminary else 42)
     assert completed_path.stat().st_mtime_ns == timestamp
     assert len(list((output / "report").glob("table*.tex"))) == 4
     assert len(list((output / "report").glob("*.pdf"))) == 5
     assert read_json(output / "progress.json")["status"] == "complete"
     table = pd.read_csv(output / "report/table1_regression.csv")
     warm = table.loc[table.Benchmark.isin(["Warm IC50", "Warm full range"])]
-    assert warm.Units.eq(2).all()
-    assert warm.Aggregation.eq("repetition means").all()
+    assert warm.Units.eq(5 if preliminary else 2).all()
+    assert warm.Aggregation.eq(
+        "folds (single repetition)" if preliminary else "repetition means"
+    ).all()
+    baseline = pd.read_csv(output / "report/baseline_comparison.csv")
+    assert baseline.Units.eq(5 if preliminary else 2).all()
+    if preliminary:
+        plan = read_json(output / "plan.json")
+        assert plan["planned_splits"] == 87 and plan["stage_trainings"] == 174
+        for dataset_scope in plan["datasets"]:
+            assert len(dataset_scope["cold_drug"]["selected"]) == 5
+            assert len(dataset_scope["cold_cell"]["selected"]) == 5
+            assert dataset_scope["cold_drug"]["available"] == 6
+            assert dataset_scope["cold_cell"]["available"] == 6
+            assert dataset_scope["permutation_matched_folds"] == [0, 1]
+        report = read_json(output / "report/report.json")
+        assert report["benchmark_scope"] == plan["datasets"]
+        assert report["suite_settings"] == plan["settings"]
+        assert report["status"] == "complete"
+        assert pd.read_csv(output / "report/table4_drug_order.csv").Units.eq(2).all()
+        assert len(pd.read_csv(output / "report/paired_permutation.csv")) == 3 * 2
+        per_fold = pd.read_csv(output / "report/per_fold.csv")
+        for _, row in warm.iterrows():
+            name = "warm_ic50" if row.Benchmark == "Warm IC50" else "warm_full"
+            values = per_fold.loc[
+                (per_fold.dataset == row.Dataset) & (per_fold.benchmark == name), "mae_log2"
+            ]
+            mean, sd = map(float, row["MAE (Log)"].split(" ± "))
+            assert mean == pytest.approx(values.mean(), rel=1e-4)
+            assert sd == pytest.approx(values.std(ddof=1), rel=1e-3)
     assert "baseline_folds_matched" not in pd.read_csv(output / "report/per_fold.csv")
     results = [read_json(p) for p in output.glob("*/*/repeat_*/fold_*/*/result.json")]
     assert all(r["metrics"]["encoder_unchanged"] for r in results)
