@@ -209,12 +209,15 @@ def environment_info() -> dict[str, Any]:
         "scipy",
         "openpyxl",
         "PyYAML",
+        "scikit-learn",
+        "matplotlib",
     ):
         try:
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             packages[name] = "not installed"
-    code = {p.name: sha256_file(p) for p in sorted(Path(__file__).parent.glob("*.py"))}
+    base = Path(__file__).parent
+    code = {str(p.relative_to(base)): sha256_file(p) for p in sorted(base.rglob("*.py"))}
     return {
         "python": sys.version,
         "platform": platform.platform(),

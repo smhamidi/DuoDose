@@ -121,7 +121,13 @@ def _loss(
     )
     point_rmse = (parameters.mixture_mean - batch["target"]).square().mean(dim=-1).sqrt()
     return {
-        "loss": mixture_nll(parameters, batch["target"]),
+        # Training adapters can supply mean-one inverse-bin-frequency weights.
+        # Keep the fixed MDN and its per-sample likelihood unchanged.
+        "loss": (
+            (mixture_nll(parameters, batch["target"], reduction="none") * batch["weight"]).mean()
+            if "weight" in batch and not validation
+            else mixture_nll(parameters, batch["target"])
+        ),
         "mean_log_scale": parameters.scales.log().mean(),
         "mean_covariance_log_determinant": covariance_log_determinant.mean(),
         "mean_mixture_entropy": -(weights * weights.clamp_min(1e-30).log()).sum(-1).mean(),
@@ -229,6 +235,9 @@ def train_stage(
     seed_everything(config.seed + (stage == "model"), config.deterministic, config.threads)
     device = resolve_device(config.device)
     model = make_model(bundle, config, stage, vae_checkpoint).to(device)
+    if stage == "model":
+        assert all(not p.requires_grad for p in model.vae_encoder.parameters())
+        assert not hasattr(model, "decoder"), "Stage 2 must not retain the VAE decoder"
     if stage == "vae":
         train_data = MetadataDataset(bundle.vae_features, bundle.vae_train_indices)
         validation_data = MetadataDataset(bundle.vae_features, bundle.vae_validation_indices)
@@ -261,6 +270,7 @@ def train_stage(
     # immutable encoder values. Reconstructing best.pt can change its optimizer
     # counters/serialization without changing the encoder used by the final model.
     provenance = {"vae_sha256": sha256_file(vae_checkpoint) if vae_checkpoint else None}
+    provenance["initial_parameter_fingerprint"] = _state_fingerprint(model.state_dict())
     experiment_id = fingerprint(identity)
     generator = torch.Generator().manual_seed(config.seed + 1001 + (stage == "model"))
     state: dict[str, Any] = {

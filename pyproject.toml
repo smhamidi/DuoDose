@@ -12,6 +12,7 @@ dependencies = [
   "numpy>=2.0,<3", "pandas>=2.2,<4", "torch>=2.5,<3", "scipy>=1.14,<2",
   "pyarrow>=18,<26", "PyYAML>=6,<7", "openpyxl>=3.1,<4",
   "rdkit>=2024.9", "matplotlib>=3.9,<4",
+  "scikit-learn>=1.5,<2",
 ]
 
 [project.optional-dependencies]
