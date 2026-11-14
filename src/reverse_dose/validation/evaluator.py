@@ -8,8 +8,9 @@ from scipy.spatial import cKDTree
 
 
 def regression_metrics(true: np.ndarray, predicted: np.ndarray) -> dict:
-    difference = predicted - true
-    mse = float(np.square(difference).sum(axis=1).mean())
+    with np.errstate(over="raise", invalid="raise"):
+        difference = predicted - true
+        mse = float(np.square(difference).sum(axis=1).mean())
     denominator = np.square(true - true.mean(axis=0)).sum(axis=0)
     numerator = np.square(difference).sum(axis=0)
     # A constant coordinate has undefined R2; never silently substitute a perfect score.

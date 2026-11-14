@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from ..utils import atomic_json, read_json, sha256_file
+from ..utils import atomic_json, read_json, sha256_file, guard_output
 
 METRICS = [
     f"{metric}_{domain}"
@@ -30,6 +30,11 @@ LABELS = {
     "cold_cell": "Cold cell line",
     "cold_pair": "Cold drug pair",
     "permutation": "Drug order",
+}
+METRIC_LABELS = {
+    f"{metric}_{domain}": f"{metric.upper()} ({label})"
+    for domain, label in (("log2", "Log"), ("original", "Original"))
+    for metric in ("mae", "mse", "rmse", "r2")
 }
 
 
@@ -92,11 +97,15 @@ def _format(values):
 
 
 def generate_report(suite: Path, output: Path, baseline_curves: str | None = None) -> dict:
+    if (suite / "design.json").exists():
+        for config in read_json(suite / "design.json")["configs"]:
+            guard_output(output, Path(config["dataset_root"]))
     output.mkdir(parents=True, exist_ok=True)
     paths = sorted(suite.glob("*/*/repeat_*/fold_*/*/result.json"))
     if not paths:
         raise ValueError("No completed validation splits")
     records, curves, source_paths = [], [], {}
+    baseline_records, baseline_coverage = [], []
     for path in paths:
         result = read_json(path)
         for name, digest in result["artifacts"].items():
@@ -109,7 +118,6 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
             {
                 **metadata,
                 **{k: v for k, v in metrics.items() if k not in {"tpr", "tolerances"}},
-                "baseline_folds_matched": result.get("baseline_folds_matched"),
             }
         )
         curves.extend(
@@ -117,6 +125,19 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
             for i, (t, p) in enumerate(zip(metrics["tolerances"], metrics["tpr"]))
         )
         source_paths[tuple(metadata.values())] = path.parent
+        if result["benchmark"] == "warm_full":
+            for model, baseline in {"DuoDose": metrics, **result.get("baselines", {})}.items():
+                baseline_records.append(
+                    {
+                        **metadata,
+                        "model": model,
+                        **{key: baseline[key] for key in METRICS + ["accuracy_pct", "dev_x"]},
+                    }
+                )
+                baseline_coverage.extend(
+                    {**metadata, "model": model, "step": i + 1, "tolerance": t, "tpr": p}
+                    for i, (t, p) in enumerate(zip(baseline["tolerances"], baseline["tpr"]))
+                )
     folds = pd.DataFrame(records)
     for name in ("mae_log2", "mse_log2"):
         # Descriptive min-max scaling across folds/repetitions, independently per protocol/variant.
@@ -138,6 +159,27 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
         numeric
     ].mean()
     repetitions.to_csv(output / "per_repetition.csv", index=False)
+    if baseline_records:
+        baseline_frame = pd.DataFrame(baseline_records)
+        baseline_frame.to_csv(output / "baseline_per_fold.csv", index=False)
+        baseline_repetitions = baseline_frame.groupby(
+            ["dataset", "model", "repetition"], as_index=False
+        )[METRICS + ["accuracy_pct", "dev_x"]].mean()
+        baseline_repetitions.to_csv(output / "baseline_per_repetition.csv", index=False)
+        _table(
+            pd.DataFrame(
+                [
+                    {
+                        "Dataset": dataset,
+                        "Model": model,
+                        **{m: _format(g[m]) for m in METRICS + ["accuracy_pct", "dev_x"]},
+                    }
+                    for (dataset, model), g in baseline_repetitions.groupby(["dataset", "model"])
+                ]
+            ),
+            output,
+            "baseline_comparison",
+        )
     summary, classification = [], []
     for (dataset, benchmark, variant), g in folds.groupby(
         ["dataset", "benchmark", "variant"], sort=False
@@ -148,7 +190,7 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
                 & (repetitions.benchmark == benchmark)
                 & (repetitions.variant == variant)
             ]
-            if benchmark == "warm_full"
+            if benchmark in {"warm_ic50", "warm_full"}
             else g
         )
         meta = {
@@ -157,7 +199,9 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
             "Variant": variant,
             "Units": len(units),
             "Aggregation": (
-                "repetition means" if benchmark == "warm_full" else "held-out folds/entities"
+                "repetition means"
+                if benchmark in {"warm_ic50", "warm_full"}
+                else "held-out folds/entities"
             ),
         }
         summary.append({**meta, **{m: _format(units[m]) for m in METRICS}})
@@ -169,14 +213,14 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
                 "Dev_50": _format(units.dev_50),
             }
         )
-    _table(pd.DataFrame(summary), output, "table1_regression")
+    _table(pd.DataFrame(summary).rename(columns=METRIC_LABELS), output, "table1_regression")
     _table(pd.DataFrame(classification), output, "table2_classification")
     comprehensive = []
     for dataset in folds.dataset.unique():
         for metric in ("mae_log2", "mse_log2", "accuracy_pct", "dev_x"):
-            row = {"Dataset": dataset, "Metric": metric}
+            row = {"Dataset": dataset, "Metric": METRIC_LABELS.get(metric, metric)}
             for benchmark in list(LABELS)[:5]:
-                data = repetitions if benchmark == "warm_full" else folds
+                data = repetitions if benchmark in {"warm_ic50", "warm_full"} else folds
                 row[LABELS[benchmark]] = _format(
                     data.loc[
                         (data.dataset == dataset)
@@ -212,6 +256,12 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
                 "accuracy_pct",
                 "Direct swap error (log2)",
             ],
+        ).rename(
+            columns={
+                "mae_log2": "MAE (Log)",
+                "mse_log2": "MSE (Log)",
+                "accuracy_pct": "Accuracy (%)",
+            }
         ),
         output,
         "table4_drug_order",
@@ -316,6 +366,12 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
         )
         for dataset, g in coverage.groupby("dataset"):
             ax.plot(g.step, g.tpr, "o-", label=f"DuoDose: {dataset}")
+        if baseline_coverage:
+            bc = pd.DataFrame(baseline_coverage)
+            bc.to_csv(output / "baseline_coverage_per_fold.csv", index=False)
+            for (dataset, model), g in bc.loc[bc.model != "DuoDose"].groupby(["dataset", "model"]):
+                average = g.groupby("step", as_index=False).tpr.mean()
+                ax.plot(average.step, average.tpr, "--", alpha=0.7, label=f"{model}: {dataset}")
         if baseline_curves:
             baseline = pd.read_csv(baseline_curves)
             if set(baseline) != {"dataset", "model", "step", "tolerance", "tpr"}:
@@ -345,19 +401,20 @@ def generate_report(suite: Path, output: Path, baseline_curves: str | None = Non
         if len(coverage):
             ax.legend(fontsize=8)
         _save(fig, output, "coverage_tolerance")
+    plan = read_json(suite / "plan.json") if (suite / "plan.json").exists() else {}
+    design = read_json(suite / "design.json") if (suite / "design.json").exists() else {}
+    expected = plan.get("planned_splits")
+    fully_planned = len(plan.get("datasets", [])) == len(design.get("configs", [])) and bool(design)
     manifest = {
+        "status": "complete" if fully_planned and expected == len(folds) else "partial",
+        "planned_splits": expected,
         "completed_splits": len(folds),
         "representative_folds": representative,
         "metric_definition": "MAE/MSE sum two coordinates per sample; original=2**log2 in micromolar",
         "normalization": "min-max across all fold errors within dataset/benchmark/variant; constant range maps to zero; visualization only",
-        "aggregation": "B2: mean and sample SD across repetition means of five fold metrics. Others: mean and sample SD across folds/held-out entities. Fold metrics retained; undefined R2 excluded with available counts in raw CSV.",
+        "aggregation": "B1/B2: mean and sample SD across repetition means of five fold metrics. Others: mean and sample SD across folds/held-out entities. Fold metrics retained; undefined R2 excluded with available counts in raw CSV.",
         "uncertainty": "Descriptive SD; repeated folds and cold-drug tests overlap and are not independent biological replicates",
         "grid_policy": "nearest measured concentration pair; original micromolar Euclidean distance by default; no response interpolation",
-        "baseline_fold_status": folds.loc[
-            folds.benchmark == "warm_ic50", ["dataset", "baseline_folds_matched"]
-        ]
-        .drop_duplicates()
-        .to_dict("records"),
     }
     atomic_json(output / "report.json", manifest)
     return manifest

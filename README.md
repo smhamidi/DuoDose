@@ -265,3 +265,19 @@ utilities and command-line entry points live in `config.py`, `utils.py` and `cli
 Tests cover source parsing, feature leakage, mathematical densities and branch
 symmetry, frozen encoder behavior, serialization, exact CPU interruption/resume,
 inference and the complete synthetic workflow.
+
+## Six-benchmark validation suite
+
+Run split-local VAE training, frozen-encoder main training, unified metrics,
+reference baselines and publication reports across all three datasets:
+
+```bash
+reverse-dose validate --suite configs/validation.yaml --output runs/validation
+# Resume interrupted stages and reuse verified completed splits:
+reverse-dose validate --suite configs/validation.yaml --output runs/validation --resume
+```
+
+Use `--plan-only` to verify inputs and partitions, or `--max-splits N` for an
+explicit partial run. See [the validation protocol](docs/validation.md) for
+the official 50-repetition warm-start protocol (split seeds 0–49), leakage
+checks, group feasibility policies, combined cell metadata inputs and outputs.

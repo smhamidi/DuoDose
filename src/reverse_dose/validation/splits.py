@@ -7,7 +7,7 @@ from typing import Iterator
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
+from sklearn.model_selection import KFold, StratifiedGroupKFold, StratifiedKFold
 
 
 @dataclass
@@ -84,9 +84,15 @@ def audit_split(rows: pd.DataFrame, split: Split, width: float) -> dict:
     assert len(np.unique(train)) == len(train) and len(np.unique(test)) == len(test)
     assert train.min() >= 0 and test.min() >= 0
     assert train.max() < len(rows) and test.max() < len(rows)
-    assert not np.intersect1d(train, test).size, "Train/test overlap"
+    membership = np.zeros(len(rows), dtype=bool)
+    membership[train] = True
+    assert not membership[test].any(), "Train/test overlap"
     assert len(train) + len(test) == len(rows), "Outer split must cover B"
-    tr, te = rows.iloc[train], rows.iloc[test]
+    if split.benchmark.startswith("cold_"):
+        columns = ["cell_id", "drug_a", "drug_b"] + (
+            ["unordered_pair"] if "unordered_pair" in rows else []
+        )
+        tr, te = rows[columns].iloc[train], rows[columns].iloc[test]
     if split.benchmark == "cold_drug":
         assert not tr.drug_a.eq(split.held_out).any() and not tr.drug_b.eq(split.held_out).any()
         assert (te.drug_a.eq(split.held_out) | te.drug_b.eq(split.held_out)).all()
@@ -101,10 +107,11 @@ def audit_split(rows: pd.DataFrame, split: Split, width: float) -> dict:
         )
     bins = inhibition_bins(rows.inhibition.to_numpy(), width)
     all_bins = np.unique(bins)
-    counts = {
-        name: {str(b): int(np.sum(bins[indices] == b)) for b in all_bins}
-        for name, indices in (("full", np.arange(len(rows))), ("train", train), ("test", test))
-    }
+    counts = {}
+    minimum = bins.min()
+    for name, indices in (("full", np.arange(len(rows))), ("train", train), ("test", test)):
+        histogram = np.bincount(bins[indices] - minimum, minlength=int(bins.max() - minimum + 1))
+        counts[name] = {str(b): int(histogram[b - minimum]) for b in all_bins}
     delta = max(
         abs(counts["train"][str(b)] / len(train) - counts["test"][str(b)] / len(test))
         for b in all_bins
@@ -112,9 +119,7 @@ def audit_split(rows: pd.DataFrame, split: Split, width: float) -> dict:
     return {"counts": counts, "max_train_test_bin_fraction_difference": delta}
 
 
-def benchmark_splits(
-    rows: pd.DataFrame, settings: dict, fold_map: pd.DataFrame | None = None
-) -> Iterator[Split]:
+def benchmark_splits(rows: pd.DataFrame, settings: dict) -> Iterator[Split]:
     n = len(rows)
     all_indices = np.arange(n)
     bins = inhibition_bins(rows.inhibition.to_numpy(), settings["inhibition_bin_width"])
@@ -123,41 +128,46 @@ def benchmark_splits(
     selected = settings["benchmarks"]
     if "warm_ic50" in selected:
         subset = all_indices[rows.inhibition.between(0.45 - 1e-12, 0.55 + 1e-12)]
-        if fold_map is not None:
-            if (
-                set(fold_map.columns) != {"observation_id", "fold"}
-                or fold_map.observation_id.duplicated().any()
-            ):
-                raise ValueError("Baseline folds require unique observation_id,fold columns")
-            if set(fold_map.observation_id) != set(rows.iloc[subset].observation_id):
-                raise ValueError(
-                    "Baseline fold map must cover exactly the positive-dose IC50 cohort"
+        if len(subset) < 5:
+            raise ValueError("IC50 cohort requires at least five records")
+        for r in range(settings["repetitions"]):
+            splitter = KFold(5, shuffle=True, random_state=r)
+            for k, (_, t) in enumerate(splitter.split(subset)):
+                test = subset[t]
+                yield Split(
+                    "warm_ic50",
+                    r,
+                    k,
+                    np.setdiff1d(all_indices, test),
+                    test,
+                    metadata={"split_seed": r, "comparison_protocol": "repeated_cv"},
                 )
-            mapping = fold_map.set_index("observation_id").fold
-            assigned = rows.iloc[subset].observation_id.map(mapping).to_numpy()
-            if set(assigned) != set(range(5)):
-                raise ValueError("Baseline fold labels must be 0..4")
-            tests = [subset[assigned == k] for k in range(5)]
-        else:
-            tests = [subset[t] for _, t in stratified_folds(bins[subset], 5, seed, policy)]
-        for k, test in enumerate(tests):
-            yield Split(
-                "warm_ic50",
-                0,
-                k,
-                np.setdiff1d(all_indices, test),
-                test,
-                metadata={"baseline_folds_matched": fold_map is not None},
-            )
     for benchmark in ("warm_full", "permutation"):
         if benchmark not in selected:
             continue
         repetitions = settings["repetitions"] if benchmark == "warm_full" else 1
         for r in range(repetitions):
-            for k, (train, test) in enumerate(stratified_folds(bins, 5, seed + r, policy)):
-                yield Split(benchmark, r, k, train, test)
+            split_seed = r if benchmark == "warm_full" else seed
+            mapping = stratification_labels(bins, 5, policy)[1]
+            for k, (train, test) in enumerate(stratified_folds(bins, 5, split_seed, policy)):
+                yield Split(
+                    benchmark,
+                    r,
+                    k,
+                    train,
+                    test,
+                    metadata={"stratification_bin_mapping": mapping, "split_seed": split_seed},
+                )
                 if benchmark == "permutation":
-                    yield Split(benchmark, r, k, train, test, variant="modified")
+                    yield Split(
+                        benchmark,
+                        r,
+                        k,
+                        train,
+                        test,
+                        variant="modified",
+                        metadata={"stratification_bin_mapping": mapping, "split_seed": split_seed},
+                    )
     if "cold_drug" in selected:
         for k, drug in enumerate(sorted(set(rows.drug_a) | set(rows.drug_b))):
             mask = (rows.drug_a.eq(drug) | rows.drug_b.eq(drug)).to_numpy()
@@ -183,24 +193,20 @@ def benchmark_splits(
         if len(np.unique(groups[eligible])) < count:
             raise ValueError("Fewer unordered drug pairs than pair_folds")
         stratified, mapping = stratification_labels(bins[eligible], count, policy)
-        # Select a feasible partition using identities only, before any model is fit.
-        for attempt in range(100):
-            splitter = StratifiedGroupKFold(
-                count, shuffle=True, random_state=settings["pair_split_seed"] + attempt
-            )
-            candidate = []
-            for _, t in splitter.split(eligible, stratified, groups[eligible]):
-                test = eligible[t]
-                train = np.setdiff1d(all_indices, test)
-                tr, te = rows.iloc[train], rows.iloc[test]
-                if not (set(te.drug_a) | set(te.drug_b)) <= (set(tr.drug_a) | set(tr.drug_b)):
-                    break
-                candidate.append((train, test))
-            if len(candidate) == count:
-                break
-        else:
-            raise ValueError("No feasible stratified pair partition in 100 declared seed attempts")
-        for k, (train, test) in enumerate(candidate):
+        unique, inverse = np.unique(groups[eligible], return_inverse=True)
+        assignment = np.empty(len(unique), dtype=int)
+        splitter = StratifiedGroupKFold(
+            count, shuffle=True, random_state=settings["pair_split_seed"]
+        )
+        for k, (_, t) in enumerate(splitter.split(eligible, stratified, groups[eligible])):
+            assignment[inverse[t]] = k
+        covered = set(rows.loc[locked, "drug_a"]) | set(rows.loc[locked, "drug_b"])
+        assignment, repairs = repair_pair_assignment(
+            unique, inverse, stratified, assignment, count, covered
+        )
+        for k in range(count):
+            test = eligible[assignment[inverse] == k]
+            train = np.setdiff1d(all_indices, test)
             yield Split(
                 "cold_pair",
                 0,
@@ -209,7 +215,72 @@ def benchmark_splits(
                 test,
                 metadata={
                     "train_only_pairs": sorted(set(groups[locked])),
-                    "pair_seed_attempt": attempt,
+                    "pair_coverage_repairs": repairs,
                     "stratification_bin_mapping": mapping,
                 },
             )
+
+
+def repair_pair_assignment(unique, inverse, labels, assignment, folds, covered):
+    """Repair SGKF group assignment while retaining whole pairs and inhibition balance.
+
+    A drug needs incident pairs in >=2 folds, unless a permanently training-only
+    pair already covers it. Move an entire pair to fix a monochromatic drug,
+    avoiding any move that creates another monochromatic drug. Choose the
+    feasible move with the smallest increase in bin-balance squared error.
+    """
+    drugs = {}
+    endpoints = [pair.split("\x1f") for pair in unique]
+    for index, pair in enumerate(endpoints):
+        for drug in pair:
+            drugs.setdefault(drug, []).append(index)
+    _, bin_indices = np.unique(labels, return_inverse=True)
+    bins = int(bin_indices.max()) + 1
+    hist = np.bincount(inverse * bins + bin_indices, minlength=len(unique) * bins).reshape(
+        len(unique), bins
+    )
+    fold_hist = np.asarray([hist[assignment == k].sum(axis=0) for k in range(folds)], dtype=float)
+    totals = np.maximum(hist.sum(axis=0), 1)
+    group_counts = np.bincount(assignment, minlength=folds)
+    repairs = []
+    for drug in sorted(drugs):
+        indices = drugs[drug]
+        colors = set(assignment[indices])
+        if drug in covered or len(colors) > 1:
+            continue
+        source = next(iter(colors))
+        candidates = []
+        if group_counts[source] <= 1:
+            raise ValueError(
+                "Cannot repair pair folds without creating an empty fold; increase pair_folds or data"
+            )
+        for index in indices:
+            forbidden = {source}
+            for endpoint in endpoints[index]:
+                if endpoint in covered:
+                    continue
+                remaining = [j for j in drugs[endpoint] if j != index]
+                remaining_colors = set(assignment[remaining])
+                if not remaining:
+                    raise ValueError("A singleton pair was incorrectly included in test candidates")
+                if len(remaining_colors) == 1:
+                    forbidden.update(remaining_colors)
+            for target in set(range(folds)) - forbidden:
+                before = np.square(fold_hist[[source, target]] / totals).sum()
+                after = np.square(
+                    (fold_hist[[source, target]] + np.stack([-hist[index], hist[index]])) / totals
+                ).sum()
+                candidates.append((float(after - before), index, target))
+        if not candidates:
+            raise ValueError("No drug-coverage-preserving group partition; increase pair_folds")
+        _, index, target = min(candidates)
+        assignment[index] = target
+        fold_hist[source] -= hist[index]
+        fold_hist[target] += hist[index]
+        group_counts[source] -= 1
+        group_counts[target] += 1
+        repairs.append({"pair": unique[index], "from": int(source), "to": int(target)})
+    assert all(
+        drug in covered or len(set(assignment[indices])) >= 2 for drug, indices in drugs.items()
+    )
+    return assignment, repairs

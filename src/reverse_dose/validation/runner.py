@@ -12,6 +12,7 @@ import pandas as pd
 import torch
 import yaml
 from torch.utils.data import DataLoader
+from sklearn.linear_model import Ridge
 
 from ..config import load_config
 from ..data import _atomic_npz, _atomic_parquet, extract_expression
@@ -37,7 +38,7 @@ BENCHMARKS = ["warm_ic50", "warm_full", "cold_drug", "cold_cell", "cold_pair", "
 DEFAULTS = dict(
     seed=42,
     benchmarks=BENCHMARKS,
-    repetitions=30,
+    repetitions=50,
     inhibition_bin_width=0.05,
     sparse_bins="merge_adjacent",
     pair_ineligible="train_only",
@@ -50,6 +51,7 @@ DEFAULTS = dict(
     tolerance=0.05,
     tolerances=[i / 100 for i in range(1, 11)],
     baseline_curves=None,
+    baselines=["training_mean", "inhibition_ridge"],
 )
 
 
@@ -61,6 +63,12 @@ def load_suite(path: Path) -> dict:
     settings = {**DEFAULTS, **supplied.get("settings", {})}
     if set(settings) != set(DEFAULTS):
         raise ValueError(f"Unknown validation settings: {set(settings) - set(DEFAULTS)}")
+    if (
+        not isinstance(settings["baselines"], list)
+        or len(set(settings["baselines"])) != len(settings["baselines"])
+        or set(settings["baselines"]) - {"training_mean", "inhibition_ridge"}
+    ):
+        raise ValueError("baselines must be a unique subset of training_mean,inhibition_ridge")
     for key, minimum in (
         ("seed", 0),
         ("repetitions", 1),
@@ -101,8 +109,7 @@ def load_suite(path: Path) -> dict:
         if (
             not isinstance(entry, dict)
             or "config" not in entry
-            or set(entry)
-            - {"config", "source_dir", "expression_dir", "fold_map", "mutation", "cnv"}
+            or set(entry) - {"config", "source_dir", "expression_dir", "mutation", "cnv"}
         ):
             raise ValueError("Invalid dataset entry")
         if settings["cell_features"] == "expression_mutation_cnv" and not {
@@ -140,14 +147,19 @@ def prepare_corpus(config, entry: dict) -> Corpus:
             dataset_name=config.dataset_name,
             reference_dataset_name=config.cell_reference_dataset,
         )
+    manifest = read_json(source / "source_manifest.json")
+    if manifest.get("dataset_name") != config.dataset_name or manifest.get("config") != asdict(
+        config.sources
+    ):
+        raise ValueError("Imported source manifest does not match dataset/source configuration")
     return Corpus.load(
         source, expression, *[Path(entry[k]) if entry.get(k) else None for k in ("mutation", "cnv")]
     )
 
 
-def _seed(base: int, benchmark: str, repetition: int, fold: int) -> int:
+def _seed(base: int, benchmark: str, repetition: int, fold: int, dataset: str = "") -> int:
     # Deterministic independent initialization per split; B6 variants share a seed.
-    offset = int(fingerprint([benchmark, repetition, fold])[:8], 16)
+    offset = int(fingerprint([dataset, benchmark, repetition, fold])[:8], 16)
     return (base + offset) % (2**32 - 1)
 
 
@@ -197,10 +209,13 @@ def predict(bundle, config, checkpoint: Path, indices: np.ndarray):
 def execute_split(corpus, split, config, settings, directory: Path, evaluator: Evaluator):
     audit = audit_split(corpus.rows, split, settings["inhibition_bin_width"])
     effective = copy.deepcopy(config)
-    effective.seed = _seed(config.seed, split.benchmark, split.repetition, split.fold)
+    effective.seed = _seed(
+        config.seed, split.benchmark, split.repetition, split.fold, config.dataset_name
+    )
     bundle = SplitBundle(corpus, split, effective, settings)
     directory.mkdir(parents=True, exist_ok=True)
     audit.update(bundle.audit)
+    audit["outer_stratification_bin_mapping"] = split.metadata.get("stratification_bin_mapping", {})
     atomic_json(directory / "leakage_audit.json", audit)
     _atomic_npz(
         directory / "split_indices.npz",
@@ -229,6 +244,16 @@ def execute_split(corpus, split, config, settings, directory: Path, evaluator: E
     )
     for stage in ("vae", "model"):
         last = directory / stage / "last.pt"
+        stage_dir = directory / stage
+        if stage_dir.exists() and any(stage_dir.iterdir()) and not last.exists():
+            # A hard kill may occur after writing experiment.json but before the
+            # first recoverable checkpoint. Preserve that attempt and restart fresh.
+            orphan = directory / f"{stage}_uncheckpointed"
+            suffix = 0
+            while orphan.exists():
+                suffix += 1
+                orphan = directory / f"{stage}_uncheckpointed_{suffix}"
+            stage_dir.rename(orphan)
         selected = train_stage(
             bundle,
             effective,
@@ -246,6 +271,29 @@ def execute_split(corpus, split, config, settings, directory: Path, evaluator: E
         prediction,
     )
     metrics.update(symmetry)
+    baselines = {}
+    baseline_files = []
+    if split.benchmark == "warm_full":
+        x = bundle.observations.inhibition.to_numpy()[:, None]
+        fit = bundle.fit_indices
+        for name in settings["baselines"]:
+            if name == "training_mean":
+                baseline_prediction = np.tile(
+                    bundle.targets[fit].mean(axis=0), (len(split.test), 1)
+                )
+            else:
+                baseline_prediction = (
+                    Ridge(alpha=1.0).fit(x[fit], bundle.targets[fit]).predict(x[split.test])
+                )
+            baseline_metrics, baseline_frame = evaluator.evaluate(
+                bundle.observations.iloc[split.test].drop(columns="split"),
+                bundle.targets[split.test],
+                baseline_prediction,
+            )
+            filename = f"baseline_{name}.parquet"
+            _atomic_parquet(directory / filename, baseline_frame)
+            baseline_files.append(filename)
+            baselines[name] = baseline_metrics
     _atomic_parquet(directory / "predictions.parquet", frame)
     paths = [
         "predictions.parquet",
@@ -256,7 +304,7 @@ def execute_split(corpus, split, config, settings, directory: Path, evaluator: E
         "extra_transforms.json",
         "vae/best.pt",
         "model/best.pt",
-    ]
+    ] + baseline_files
     result = {
         "dataset": config.dataset_name,
         "benchmark": split.benchmark,
@@ -264,6 +312,10 @@ def execute_split(corpus, split, config, settings, directory: Path, evaluator: E
         "fold": split.fold,
         "variant": split.variant,
         "metrics": metrics,
+        "baselines": baselines,
+        "vae_initialization": read_json(directory / "vae" / "experiment.json")[
+            "initial_parameter_fingerprint"
+        ],
         "artifacts": {name: sha256_file(directory / name) for name in paths},
         **split.metadata,
     }
@@ -291,7 +343,7 @@ def run_validation(
         "imports": {
             str(entry[key]): sha256_file(Path(entry[key]))
             for entry in suite["datasets"]
-            for key in ("fold_map", "mutation", "cnv")
+            for key in ("mutation", "cnv")
             if entry.get(key)
         },
     }
@@ -317,14 +369,9 @@ def run_validation(
         if lineage_path.exists() and read_json(lineage_path) != corpus.lineage:
             raise ValueError("Raw corpus lineage changed on resume")
         atomic_json(lineage_path, corpus.lineage)
-        fold_map = (
-            pd.read_csv(entry["fold_map"], dtype={"observation_id": str})
-            if entry.get("fold_map")
-            else None
-        )
         # Preflight every planned split before spending any training time on this dataset.
         counts = {}
-        for split in benchmark_splits(corpus.rows, settings, fold_map):
+        for split in benchmark_splits(corpus.rows, settings):
             audit_split(corpus.rows, split, settings["inhibition_bin_width"])
             labels = inhibition_bins(
                 corpus.rows.iloc[split.train].inhibition.to_numpy(),
@@ -334,7 +381,14 @@ def run_validation(
                 stratified_folds(
                     labels,
                     settings["inner_folds"],
-                    _seed(config.seed, split.benchmark, split.repetition, split.fold),
+                    _seed(
+                        config.seed,
+                        split.benchmark,
+                        split.repetition,
+                        split.fold,
+                        config.dataset_name,
+                    ),
+                    settings["sparse_bins"],
                 )
             )
             counts[split.benchmark] = counts.get(split.benchmark, 0) + 1
@@ -343,7 +397,6 @@ def run_validation(
                 "dataset": config.dataset_name,
                 "splits": counts,
                 "records": len(corpus.rows),
-                "baseline_folds_matched": fold_map is not None,
             }
         )
         planned += sum(counts.values())
@@ -353,6 +406,7 @@ def run_validation(
                 "datasets": inventory,
                 "planned_splits": planned,
                 "stage_trainings": 2 * planned,
+                "warm_split_seeds": list(range(settings["repetitions"])),
                 "settings": settings,
             },
         )
@@ -364,7 +418,7 @@ def run_validation(
         evaluator = Evaluator(
             corpus.grid, settings["tolerance"], settings["tolerances"], settings["grid_scale"]
         )
-        for split in benchmark_splits(corpus.rows, settings, fold_map):
+        for split in benchmark_splits(corpus.rows, settings):
             audit_split(corpus.rows, split, settings["inhibition_bin_width"])
             directory = dataset_dir / split.name
             result_path = directory / "result.json"

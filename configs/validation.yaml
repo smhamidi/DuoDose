@@ -3,8 +3,10 @@
 settings:
   seed: 42
   benchmarks: [warm_ic50, warm_full, cold_drug, cold_cell, cold_pair, permutation]
-  repetitions: 30  # Set 50 or 100 for longer repeated full-range CV.
+  repetitions: 50  # Official B1/B2 protocol: split seeds 0..49; configurable for checks.
   inhibition_bin_width: 0.05
+  sparse_bins: merge_adjacent  # Or error; every merge is persisted in the audit.
+  pair_ineligible: train_only # Pairs containing single-neighbor drugs cannot be test pairs.
   pair_folds: 5
   pair_split_seed: 42
   inner_folds: 5
@@ -13,9 +15,9 @@ settings:
   grid_scale: original  # Euclidean nearest measured pair in µM; log2 is opt-in.
   tolerance: 0.05
   tolerances: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10]
+  baselines: [training_mean, inhibition_ridge] # Same B2 folds/evaluator; fit on training only.
 datasets:
   - config: configs/astra_zeneca.yaml
-    # fold_map: baseline/astra_folds.csv  # observation_id,fold (0..4); exact A.
     # mutation: features/mutation.npz    # model_ids,feature_ids,values
     # cnv: features/cnv.npz             # model_ids,feature_ids,values
   - config: configs/oneil.yaml
