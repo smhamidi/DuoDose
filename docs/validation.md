@@ -12,6 +12,20 @@ Run every benchmark on the three independently processed datasets:
 duodose validate --suite configs/validation.yaml --output runs/validation
 ```
 
+To run each dataset separately with all six benchmarks and its own report:
+
+```bash
+uv run --locked duodose validate --suite configs/validation_astra_zeneca.yaml --output runs/validation_astra_zeneca --resume
+uv run --locked duodose validate --suite configs/validation_oneil.yaml --output runs/validation_oneil --resume
+uv run --locked duodose validate --suite configs/validation_nci_almanac.yaml --output runs/validation_nci_almanac --resume
+```
+
+These commands work for both fresh and interrupted runs. The dataset-specific
+suites contain the same settings as the shared suite at creation; edit their
+`settings` mappings to customize a separate run. Each output's `report/`
+directory contains its tables and figures. The shared three-dataset suite
+above additionally produces combined dataset comparison figures.
+
 Resume the identical suite, including interrupted minibatches:
 
 ```bash
