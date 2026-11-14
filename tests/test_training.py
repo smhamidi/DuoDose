@@ -187,7 +187,12 @@ def test_interruption_restores_exact_experiment(
         reference_last["optimizer_state"]["param_groups"][0]["lr"] < config.training.learning_rate
     )
     selected = load_checkpoint(resumed_best)
-    assert_exact_nested(selected["model_state"], resumed_last["progress"]["best_model_state"])
+    expected_selected = resumed_last["progress"]["best_model_state"]
+    if stage == "vae":
+        expected_selected = {k: v for k, v in expected_selected.items() if k.startswith("encoder.")}
+    assert_exact_nested(selected["model_state"], expected_selected)
+    assert not list(reference_dir.rglob("epoch_*.pt"))
+    assert not list(interrupted_dir.rglob("epoch_*.pt"))
     if stage == "model":
         pretrained = load_checkpoint(offline)["model_state"]
         for name, value in resumed_last["model_state"].items():
@@ -264,7 +269,11 @@ def test_completed_resume_restores_authoritative_selected_weights(
     assert recovered == selected
     assert_exact_nested(
         load_checkpoint(recovered)["model_state"],
-        authoritative["progress"]["best_model_state"],
+        {
+            k: v
+            for k, v in authoritative["progress"]["best_model_state"].items()
+            if k.startswith("encoder.")
+        },
     )
 
 
@@ -281,7 +290,11 @@ def test_vae_validation_uses_only_metadata_and_posterior_mean(
     selected = training.train_stage(bundle, config, tmp_path / "run", "vae")
     checkpoint = load_checkpoint(selected)
     model = training.make_model(bundle, config, "vae")
-    model.load_state_dict(checkpoint["model_state"])
+    # Reconstruction selection still uses the complete best VAE retained in
+    # last.pt. Only the published Stage 1 selection is encoder-only.
+    model.load_state_dict(
+        load_checkpoint(selected.parent / "last.pt")["progress"]["best_model_state"]
+    )
     data = training.MetadataDataset(bundle.vae_features, bundle.vae_validation_indices)
     state_before = torch.get_rng_state().clone()
     metrics = training._validate(
@@ -365,3 +378,116 @@ def test_completed_offline_resume_preserves_final_experiment_identity(
         resume=interrupted_model,
     )
     assert load_checkpoint(resumed_model)["experiment_id"] == original_experiment
+
+
+def test_completed_vae_strips_only_decoder_payload(tmp_path, bundle, config):
+    selected = training.train_stage(bundle, config, tmp_path / "run", "vae")
+    checkpoint = load_checkpoint(selected)
+    last = load_checkpoint(selected.parent / "last.pt")
+    vae = training.make_model(bundle, config, "vae")
+    encoder_names = {name for name, _ in vae.named_parameters() if name.startswith("encoder.")}
+    encoder_ids = {
+        i for i, (name, _) in enumerate(vae.named_parameters()) if name.startswith("encoder.")
+    }
+    assert checkpoint["format_version"] == 2
+    assert checkpoint["vae_encoder_only"] is True
+    assert set(checkpoint["model_state"]) == encoder_names
+    assert set(checkpoint["progress"]["best_model_state"]) == encoder_names
+    assert set(checkpoint["optimizer_state"]["state"]) == encoder_ids
+    assert set(checkpoint["optimizer_state"]["param_groups"][0]["params"]) == encoder_ids
+    assert checkpoint["selection_only"] is True
+    assert checkpoint["progress"]["best_epoch"] == last["progress"]["best_epoch"]
+    for name in encoder_names:
+        assert torch.equal(
+            checkpoint["model_state"][name], last["progress"]["best_model_state"][name]
+        )
+    # Active/recovery state retains the full VAE, all optimizer slots and RNGs.
+    assert any(name.startswith("decoder.") for name in last["model_state"])
+    assert any(name.startswith("decoder.") for name in last["progress"]["best_model_state"])
+    assert len(last["optimizer_state"]["state"]) == len(list(vae.parameters()))
+    for key in ("scheduler_state", "rng_state", "sampler_generator_state"):
+        assert key in checkpoint and key in last
+
+
+def test_encoder_only_and_full_vae_transfer_preserve_initialization_rng_and_predictions(
+    tmp_path, bundle, config
+):
+    from duodose.models import mixture_log_prob
+
+    selected = training.train_stage(bundle, config, tmp_path / "run", "vae")
+    encoded = load_checkpoint(selected)
+    legacy = load_checkpoint(selected.parent / "last.pt")
+    legacy["model_state"] = legacy["progress"]["best_model_state"]
+    legacy["selection_only"] = True
+    legacy_path = tmp_path / "legacy.pt"
+    torch.save(legacy, legacy_path)
+    torch.manual_seed(857)
+    full = training.make_model(bundle, config, "model", legacy_path).eval()
+    full_rng = torch.get_rng_state().clone()
+    torch.manual_seed(857)
+    stripped = training.make_model(bundle, config, "model", selected).eval()
+    assert torch.equal(full_rng, torch.get_rng_state())
+    assert_exact_nested(full.state_dict(), stripped.state_dict())
+    assert all(not p.requires_grad for p in stripped.vae_encoder.parameters())
+    assert not hasattr(stripped, "decoder")
+    batch = training._batch(bundle.dataset("validation"), torch.arange(5), torch.device("cpu"))
+    with torch.no_grad():
+        p = full(batch["cell"], batch["inhibition"], batch["drug_a"], batch["drug_b"])
+        q = stripped(batch["cell"], batch["inhibition"], batch["drug_a"], batch["drug_b"])
+    for field in ("logits", "means", "scales", "correlations"):
+        assert torch.equal(getattr(p, field), getattr(q, field))
+    assert torch.equal(mixture_log_prob(p, batch["target"]), mixture_log_prob(q, batch["target"]))
+    assert training._encoder_fingerprint(encoded) == training._encoder_fingerprint(legacy)
+
+
+def test_vae_finalization_failure_recovers_from_full_completed_last(
+    tmp_path, bundle, config, monkeypatch
+):
+    save = training.atomic_torch_save
+
+    def fail_encoder_publication(path, checkpoint):
+        if checkpoint.get("vae_encoder_only"):
+            raise OSError("interrupted encoder publication")
+        save(path, checkpoint)
+
+    monkeypatch.setattr(training, "atomic_torch_save", fail_encoder_publication)
+    run = tmp_path / "run"
+    with pytest.raises(OSError, match="encoder publication"):
+        training.train_stage(bundle, config, run, "vae")
+    last = load_checkpoint(run / "vae/last.pt")
+    assert last["progress"]["completed"]
+    assert any(k.startswith("decoder.") for k in last["model_state"])
+    assert any(
+        k.startswith("decoder.") for k in load_checkpoint(run / "vae/best.pt")["model_state"]
+    )
+    monkeypatch.setattr(training, "atomic_torch_save", save)
+    selected = training.train_stage(bundle, config, run, "vae", resume=run / "vae/last.pt")
+    checkpoint = load_checkpoint(selected)
+    assert checkpoint["vae_encoder_only"]
+    assert_exact_nested(
+        checkpoint["model_state"],
+        {k: v for k, v in last["progress"]["best_model_state"].items() if k.startswith("encoder.")},
+    )
+
+
+def test_rollback_before_vae_completion_keeps_full_recovery_state(
+    tmp_path, bundle, config, monkeypatch
+):
+    import shutil
+
+    monkeypatch.setattr(training, "_validate", lambda *args, **kwargs: {"loss": 1.0})
+    run = tmp_path / "run"
+    early = training.train_stage(bundle, config, run, "vae", stop_after_steps=5)
+    recovery = tmp_path / "saved-recovery.pt"
+    shutil.copy2(early, recovery)
+    selected = training.train_stage(bundle, config, run, "vae", resume=early)
+    assert load_checkpoint(selected)["vae_encoder_only"]
+    interrupted = training.train_stage(
+        bundle, config, run, "vae", resume=recovery, stop_after_steps=6
+    )
+    assert not load_checkpoint(interrupted)["progress"]["completed"]
+    full_selection = load_checkpoint(selected)
+    assert not full_selection.get("vae_encoder_only", False)
+    assert any(k.startswith("decoder.") for k in full_selection["model_state"])
+    finalized = training.train_stage(bundle, config, run, "vae", resume=interrupted)
+    assert load_checkpoint(finalized)["vae_encoder_only"]

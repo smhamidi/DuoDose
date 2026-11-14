@@ -78,6 +78,58 @@ def _encoder_fingerprint(checkpoint: dict[str, Any]) -> str:
     )
 
 
+def _encoder_only_selection(
+    checkpoint: dict[str, Any], model: nn.Module, optimizer: torch.optim.Optimizer
+) -> dict[str, Any]:
+    """Strip only decoder tensors and decoder Adam slots from a selected VAE.
+
+    Preserve selection/provenance, encoder optimizer slots and the other
+    checkpoint fields. Full restart checkpoints are never passed here.
+    """
+    if checkpoint["stage"] != "vae" or not checkpoint.get("selection_only", False):
+        raise ValueError("Decoder stripping requires a selected VAE checkpoint")
+    encoder = {
+        name: tensor
+        for name, tensor in checkpoint["model_state"].items()
+        if name.startswith("encoder.")
+    }
+    if not encoder:
+        raise ValueError("Selected VAE contains no encoder parameters")
+    names = {id(parameter): name for name, parameter in model.named_parameters()}
+    saved_optimizer = checkpoint["optimizer_state"]
+    groups = saved_optimizer["param_groups"]
+    if len(groups) != len(optimizer.param_groups):
+        raise ValueError("VAE optimizer parameter groups do not match")
+    encoder_ids = set()
+    for saved, live in zip(groups, optimizer.param_groups, strict=True):
+        if len(saved["params"]) != len(live["params"]):
+            raise ValueError("VAE optimizer parameters do not match")
+        encoder_ids.update(
+            index
+            for index, parameter in zip(saved["params"], live["params"], strict=True)
+            if names[id(parameter)].startswith("encoder.")
+        )
+    return {
+        **checkpoint,
+        "format_version": 2,
+        "vae_encoder_only": True,
+        "model_state": encoder,
+        "progress": {**checkpoint["progress"], "best_model_state": encoder},
+        "optimizer_state": {
+            **saved_optimizer,
+            "state": {
+                index: value
+                for index, value in saved_optimizer["state"].items()
+                if index in encoder_ids
+            },
+            "param_groups": [
+                {**group, "params": [index for index in group["params"] if index in encoder_ids]}
+                for group in groups
+            ],
+        },
+    }
+
+
 class MetadataDataset(Dataset):
     """Metadata-only VAE model cohort; never loads response labels."""
 
@@ -180,7 +232,22 @@ def make_model(
         if fingerprint(checkpoint["config"]["vae"]) != fingerprint(asdict(config.vae)):
             raise ValueError("Offline VAE architecture does not match configuration")
         vae = VariationalAutoencoder(cell_dim, config.vae)
-        vae.load_state_dict(checkpoint["model_state"], strict=True)
+        # Keep constructing the full VAE: its decoder initialization consumes
+        # RNG draws that historically preceded downstream model initialization.
+        # Loading only an encoder must not change that initialization sequence.
+        if checkpoint.get("vae_encoder_only", False):
+            if any(not name.startswith("encoder.") for name in checkpoint["model_state"]):
+                raise ValueError("Encoder-only VAE checkpoint contains unexpected parameters")
+            vae.encoder.load_state_dict(
+                {
+                    name.removeprefix("encoder."): tensor
+                    for name, tensor in checkpoint["model_state"].items()
+                },
+                strict=True,
+            )
+        else:
+            # Preserve compatibility with earlier full selected VAE artifacts.
+            vae.load_state_dict(checkpoint["model_state"], strict=True)
         encoder = copy.deepcopy(vae.encoder)
     return DuoDoseModel(
         cell_dim,
@@ -290,9 +357,7 @@ def train_stage(
     if resume is not None:
         checkpoint = load_checkpoint(resume)
         if checkpoint.get("selection_only", False):
-            raise ValueError(
-                "best.pt is for selection/inference; resume from last.pt or step/epoch checkpoints"
-            )
+            raise ValueError("best.pt is for selection/inference; resume from last.pt")
         if checkpoint["experiment_id"] != experiment_id:
             raise ValueError(
                 "Resume rejected: dataset, configuration, encoder, source code or "
@@ -383,11 +448,17 @@ def train_stage(
         if path.exists():
             try:
                 selected = load_checkpoint(path)
+                expected = state["best_model_state"]
+                if stage == "vae" and state["completed"] and selected.get("vae_encoder_only"):
+                    expected = {
+                        name: value
+                        for name, value in expected.items()
+                        if name.startswith("encoder.")
+                    }
                 matches = (
                     selected.get("selection_only", False)
                     and selected.get("experiment_id") == experiment_id
-                    and _state_fingerprint(selected["model_state"])
-                    == _state_fingerprint(state["best_model_state"])
+                    and _state_fingerprint(selected["model_state"]) == _state_fingerprint(expected)
                 )
             except (
                 OSError,
@@ -404,6 +475,22 @@ def train_stage(
                 return
             LOGGER.warning("Replacing stale or unreadable selected checkpoint %s", path)
         save(path, selected=True)
+
+    def finalize_vae_selection() -> None:
+        """Publish a verified encoder-only best.pt after Stage 1 completes."""
+        if stage != "vae":
+            return
+        assert state["completed"], "An unfinished VAE needs its complete selected checkpoint"
+        path = directory / "best.pt"
+        selected = load_checkpoint(path)
+        before = _encoder_fingerprint(selected)
+        if not selected.get("vae_encoder_only", False):
+            stripped = _encoder_only_selection(selected, model, optimizer)
+            assert _encoder_fingerprint(stripped) == before
+            atomic_torch_save(path, stripped)
+            selected = load_checkpoint(path)
+        assert _encoder_fingerprint(selected) == before
+        assert all(name.startswith("encoder.") for name in selected["model_state"])
 
     # Signal handlers set a flag. Finish the active optimizer step, then save a
     # consistent minibatch boundary, rather than catching mid-update interrupts.
@@ -423,6 +510,7 @@ def train_stage(
             # directory. The checkpoint is authoritative over any later artifacts.
             synchronize_selection()
         if state["completed"]:
+            finalize_vae_selection()
             LOGGER.info("Stage already completed at epoch %d", state["epoch"])
             return directory / "best.pt"
         while state["epoch"] < settings.epochs:
@@ -551,13 +639,12 @@ def train_stage(
             if improved:
                 save(directory / "best.pt", selected=True)
             save(directory / "last.pt")
-            if state["epoch"] % settings.checkpoint_every_epochs == 0:
-                save(directory / f"epoch_{state['epoch']:04d}.pt")
             if state["completed"]:
                 break
         # Keep selected files stable across completed-stage resumption, while
         # recovering any absent/stale selection from authoritative progress.
         synchronize_selection()
+        finalize_vae_selection()
         event(
             log_path,
             {
