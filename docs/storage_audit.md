@@ -1,10 +1,16 @@
 # DuoDose storage audit for review
 
-Audit date: 2026-11-14. This document proposes storage changes for review;
-**the training code, configurations, model architecture and retention policy
-have not been changed.**
+Audit date: 2026-11-14. The original measurements and remaining proposals are
+retained below. **Only three reviewed changes are now implemented:** stop epoch
+archives; delete both `last.pt` files after a complete CV split and all artifacts
+verify; and strip the decoder from the selected VAE after Stage 1. The last
+change also removes decoder optimizer slots and the decoder's copy in saved
+best state. Encoder optimizer/RNG/selection metadata remains. Main selected
+checkpoints, prediction formats, caches, model architecture, hyperparameters,
+splits, seeds and benchmark protocols are unchanged. All other proposals below
+remain unimplemented.
 
-The requested fresh start is complete. Generated runs, processed inputs and
+The fresh start requested before implementation was completed. Generated runs, processed inputs and
 project caches were removed. All 97,168 files under `dataset/raw/` retain the
 same paths, sizes, modification times and SHA256 checksums. Source, configs,
 documentation, Git history and `.venv` were preserved. The disk had about
@@ -63,9 +69,11 @@ temporary experiments did not recreate project-local runs or processed data.
 | `*_uncheckpointed*` and legacy `*.interrupted.*` backup directories | A replacement attempt has completed and its outputs verify | These are preserved failed attempts, not selected benchmark results. Check the surviving attempt before removal. |
 | Project Python/test/lint caches and OS metadata | No process depends on a partially written file | Recreated as needed; negligible compared with model checkpoints. Excludes raw datasets and the installed environment. |
 
-The relevant trainer sequence is [best, last, then epoch archive](../src/duodose/training.py#L550).
+The old trainer wrote best, last and periodic epoch archives. The updated
+[trainer](../src/duodose/training.py) writes selected and latest checkpoints
+without historical epoch copies.
 The completed-split shortcut and artifact checks are in
-[the validation runner](../src/duodose/validation/runner.py#L423).
+[the validation runner](../src/duodose/validation/runner.py#L485).
 Neither epoch archives nor `last.pt` is in the completed split's artifact
 inventory. This is why pruning them at the stated point does not require
 loosening report verification.
@@ -78,14 +86,14 @@ The default archive interval is five epochs. Lowering the frequency of
 `last.pt` writes is not the main space saving: that file is overwritten rather
 than accumulated. Keep regular latest-state saves for reliable recovery.
 
-## Larger savings that require an implementation change
+## Reviewed decoder change and remaining format proposals
 
 | Proposal | What remains available | Required implementation work |
 | --- | --- | --- |
 | Save selected `best.pt` as model weights plus provenance and selection summary | Identical selected parameters and inference; full restart state still exists in the active stage's `last.pt` | Use a compact selected-checkpoint schema. Exclude optimizer, scheduler, RNG, sampler permutation and resumable progress payload. Preserve config, model/data identity, lineage, best epoch/step/loss and selection-only status. |
-| Store only the selected VAE encoder after Stage 1 | The exact trained encoder for Stage 2 and frozen-encoder checks | Change the transfer loader to support an encoder-only artifact. The current loader constructs a full VAE and loads encoder and decoder strictly, so deleting decoder keys today would fail. Keep a full VAE restart checkpoint while Stage 1 is unfinished. |
+| Store only the selected VAE encoder after Stage 1 | The exact trained encoder for Stage 2 and frozen-encoder checks | Implemented: load the encoder strictly while retaining the original full-VAE constructor RNG draws. Earlier full selected VAE artifacts are also supported. Full VAE restart checkpoints remain until the CV split commits successfully. |
 | Remove the separate VAE checkpoint after the entire split verifies | The final main model already contains a copy of the selected frozen encoder | Record Stage 1 selection metadata and encoder fingerprint, verify equality against the embedded encoder, then finalize under a new artifact schema. Current inference and report checks still require `vae/best.pt`; simply deleting it today fails. Retain per-split Stage 1 audit history. |
-| Keep full restart checkpoints only for the currently unfinished work | Exact interrupted-stage recovery; all completed splits retain selected models and results | Implement explicit verified completion barriers. A VAE stage finishing is not sufficient under the current wrapper, which re-enters both stages if the split has no final result. |
+| Keep full restart checkpoints only for the currently unfinished work | Exact interrupted-stage recovery; all completed splits retain selected models and results | Implemented for completed CV splits through verified result/artifact barriers. A VAE stage finishing alone is not sufficient: both latest checkpoints remain until the complete split is verified. Legacy single-run commands retain their restart files. |
 | Remove duplicated input metadata and derived columns from per-split prediction files | Every sample's exact prediction and experimental-grid outcome; source inputs stored once per dataset | Store stable observation keys, original numeric precision and a compact prediction schema. Reconstruct shared cell/drug/matrix metadata from one immutable source table. Preserve or exactly reconstruct true targets and all coordinate conventions. Update the report reader and artifact hashes. |
 | Store baseline predictions compactly | Both baseline comparisons and per-record auditability | Baseline Parquet files currently repeat the whole input/true-target/grid table. Share input columns with the main prediction table, retain each baseline's actual per-row predictions and outcomes, and preserve all metrics and coverage curves. Do not disable either baseline. |
 | Store fold assignments instead of repeated complementary index arrays | Exact outer/inner/VAE memberships and permutation masks | Retain actual assignments, not just random seeds. A repetition can store one fold-label vector rather than five copies of train/test complements. Preserve fitting/validation IDs and membership fingerprints; verify reconstructed arrays exactly before adopting the format. Integer narrowing must be checked for range and exact round trip. |
@@ -94,8 +102,8 @@ than accumulated. Keep regular latest-state saves for reliable recovery.
 | Share identical immutable reference data across datasets/config variants | All independent train-only fits and all independent VAEs | Deduplicate raw metadata/chemistry bytes only after hash and schema equality checks. Each split still fits its own preprocessing and trains its own VAE; never share fitted encoders across splits. |
 | Avoid duplicate legacy prepared/export copies | The same portable model and input definitions | `export` currently copies the entire prepared bundle. A smaller inference bundle needs a new validated loader. Legacy `splits.parquet` and portions of `features.npz` duplicate information, but their manifest and readers must be updated together. These files are not generated per CV split today. |
 
-The current selected checkpoint contains full training state even though it is
-marked selection-only: see [the save payload](../src/duodose/training.py#L344).
+Selected checkpoints still retain training state even though they are marked
+selection-only; only decoder-specific VAE state has been removed: see [the save payload](../src/duodose/training.py#L409).
 That training state is the largest unnecessary part of a selected checkpoint.
 The VAE/main selected checkpoints were approximately 26.8/9.2 MiB. In the
 isolated experiment, compact full-VAE/main selected checkpoints were about
@@ -133,8 +141,8 @@ files remain.
 
 The result artifact list includes both `vae/best.pt` and `model/best.pt`, both
 baseline prediction files when enabled, the main predictions, membership arrays,
-audits and transforms: see [the inventory](../src/duodose/validation/runner.py#L298).
-Both [CV resumption](../src/duodose/validation/runner.py#L425) and
+audits and transforms: see [the inventory](../src/duodose/validation/runner.py#L308).
+Both [CV resumption](../src/duodose/validation/runner.py#L485) and
 [report generation](../src/duodose/validation/visualize_and_report.py#L109) check
 that every declared file still exists and matches its hash. Therefore a file
 that is no longer needed numerically can still be required by the existing
@@ -143,7 +151,7 @@ or silently accept missing files.
 
 Prediction itself also loads the standalone VAE checkpoint to compare its
 encoder tensors with the main model's encoder:
-[encoder equality check](../src/duodose/validation/runner.py#L180).
+[encoder equality check](../src/duodose/validation/runner.py#L190).
 Removing that standalone file needs an equally strong finalized lineage check.
 
 Preprocessing manifests likewise verify every declared source file through
@@ -209,9 +217,10 @@ sizes. Active restart files still require temporary extra space.
 | Current observed retention | 622.46 MiB average | 428.55 GiB |
 | Remove epoch archives; retain all four best/last files | 86.97 MiB | 59.88 GiB |
 | Also remove completed-split last files; keep current best files | 36.00 MiB | 24.79 GiB |
-| Compact selected full VAE and main model | ~14.97 MiB | ~10.31 GiB |
-| Selected VAE encoder plus compact selected main model | ~10.52 MiB | ~7.24 GiB |
-| Compact selected main model containing the frozen encoder, with separate Stage 1 audit/encoder hash | ~6.04 MiB | ~4.16 GiB |
+| **Implemented: previous row plus decoder-only pruning of the selected VAE** | **~22.6 MiB** | **~15.6 GiB** |
+| Further proposal: compact selected full VAE and main model | ~14.97 MiB | ~10.31 GiB |
+| Further proposal: selected VAE encoder plus compact selected main model | ~10.52 MiB | ~7.24 GiB |
+| Further proposal: compact selected main model containing the frozen encoder, with separate Stage 1 audit/encoder hash | ~6.04 MiB | ~4.16 GiB |
 
 These rows are progressively different policies, not additive savings. The
 compact rows use the isolated serialization measurements and exclude small
@@ -224,19 +233,19 @@ Do not promise a final total from the first IC50 folds. Measure at least one
 full-range fold from each dataset after implementing the reviewed policy,
 including both baseline prediction files and active-checkpoint peak space.
 
-## Proposed order for implementation after review
+## Implementation status and remaining proposals
 
-1. Stop writing epoch archives; retain verified latest and selected checkpoints.
-2. After a split's complete result and all referenced artifacts verify, remove
-   its two `last.pt` files. Preserve active/interrupted stages in full.
-3. Introduce compact selected checkpoints, retaining selection/provenance data.
-4. Finalize completed splits with one selected main model plus embedded encoder,
-   Stage 1 selection audit and encoder fingerprint. Update verification and
-   resume readers to recognize that finalized state explicitly.
-5. Compact prediction/baseline tables and split membership without losing any
-   actual outputs, precision, assignment or audit evidence; use lossless codecs.
-6. Add cleanup of stale temporary/failed-attempt directories after validated
-   replacements, and reference-aware management of obsolete source caches.
+1. **Implemented:** stop writing epoch archives; retain verified latest and
+   selected checkpoints.
+2. **Implemented:** after a split's complete result and all referenced artifacts
+   verify, remove its two `last.pt` files. Preserve active/interrupted stages in
+   full, and recover safely from interrupted cleanup.
+3. **Implemented:** strip decoder tensors and decoder optimizer slots from the
+   selected VAE only after Stage 1 completes; preserve encoder tensor identity
+   and legacy-compatible downstream RNG consumption.
+4. **Not implemented:** general compact selected checkpoints, removal of the
+   separate VAE checkpoint, compact prediction/baseline/membership formats,
+   stronger compression, or automatic cleanup of caches and failed attempts.
 
 For each implementation step, verify bit-identical selected tensors, MDN
 outputs, per-row predictions and metrics; unchanged split/weighting/selection

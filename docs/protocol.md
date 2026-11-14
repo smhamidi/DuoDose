@@ -363,7 +363,14 @@ Python/NumPy/Torch RNG states, including available accelerator state. Atomic
 replacement prevents partial checkpoint files from becoming authoritative.
 Signals request saving at a completed minibatch boundary. Resume validates
 dataset, configuration, encoder values, source code and runtime identity before
-restoring an experiment; `best.pt` is deliberately selection-only.
+restoring an experiment; `best.pt` is deliberately selection-only. Historical
+per-epoch archive copies are not written; `last.pt` is updated at the existing
+periodic and epoch boundaries. Completed VAE selections strip decoder weights
+and decoder optimizer slots, while full VAE restart state remains in `last.pt`.
+The transfer loader accepts both encoder-only and legacy full-VAE selections
+and preserves the downstream initialization RNG sequence. CV restart files are
+removed only after the complete split result and all referenced artifacts
+verify. These storage changes leave the numerical training protocol unchanged.
 
 CPU with the recorded runtime is the deterministic reference. CUDA/MPS are
 configurable when available, with platform/operator determinism limitations;

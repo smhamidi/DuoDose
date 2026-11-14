@@ -2,7 +2,9 @@
 
 The validation runner wraps the existing `VariationalAutoencoder` and
 `DuoDoseModel` classes without changing their architecture, forward pass,
-MDN, or inference point estimator. The original `run`, `train`, and evaluation
+MDN, or inference point estimator. Encoder-only transfer preserves the original
+VAE-constructor RNG consumption, so downstream initialization is unchanged.
+The original `run`, `train`, and evaluation
 commands retain their original dose-transform and reporting conventions.
 Validation artifacts are separate and use true base-two dose coordinates.
 
@@ -242,14 +244,30 @@ are not confidence intervals or independent biological-replicate uncertainty.
 
 Each dataset/benchmark/repetition/fold/variant directory contains split indices,
 train-only transform statistics, leakage audits, training seeds, stage events,
-`vae/{last,best}.pt`, `model/{last,best}.pt`, held-out predictions and metrics.
+`vae/best.pt`, `model/best.pt`, held-out predictions and metrics. Unfinished
+splits additionally retain each stage's `last.pt` for exact continuation.
 Initial VAE parameter fingerprints identify independent split initializations;
 B6 variants intentionally initialize identically. The main checkpoint contains
-the encoder and no decoder. An encoder hash verifies it stayed frozen.
+the encoder and no decoder. After Stage 1 finishes, the selected VAE checkpoint
+also contains only encoder parameters: decoder weights, decoder optimizer slots
+and the decoder portion of its saved best state are removed. Encoder optimizer
+state, RNG state, selection metadata and other provenance remain; the main
+model's selected checkpoint format is unchanged. An encoder hash verifies the
+transferred parameters stayed frozen.
 
 `last.pt` resumes optimizer, scheduler, RNGs, minibatch order, partial-epoch
 accumulators and early stopping. `best.pt` is used only for stage transfer and
-inference. Completed splits are reused only after artifact-hash verification.
+inference. Historical `epoch_*.pt` snapshots are no longer written. Latest
+checkpoints still update periodically and at every epoch; the legacy
+`checkpoint_every_epochs` config key is accepted but does not enable archives.
+
+Only after `result.json` is committed, its metric/coverage record is complete,
+and every required artifact hash verifies, the runner deletes both stage
+`last.pt` files. It retains both selected models and all predictions, baseline
+outputs, memberships, transforms, audits and reports. Unfinished or unverifiable
+splits retain their restart files. Cleanup is idempotent on resume, including
+interruption between the two deletions. Legacy single-run commands retain their
+last checkpoints. Completed CV splits skip training after verification.
 The frozen design includes effective configs, source-code hashes, package
 versions and imported metadata/curve hashes. Source/expression manifests
 and their artifact hashes are independently verified. Resume rejects changed

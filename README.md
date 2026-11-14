@@ -106,7 +106,8 @@ uv run duodose run --config configs/astra_zeneca.yaml --run-dir runs/default --r
 ```
 
 SIGINT/SIGTERM requests checkpoint creation after the active minibatch completes.
-Checkpoints also save periodically and at every completed epoch. A hard process
+The latest checkpoint updates periodically and at every completed epoch;
+historical epoch archive copies are not retained. A hard process
 kill resumes from the most recent completed checkpoint. Existing runs require
 `--resume`; a changed dataset, configuration, encoder, code or runtime is rejected
 as a different experiment. Start a new output directory for changed experiments.
@@ -146,7 +147,8 @@ uv run duodose train --config configs/astra_zeneca.yaml \
   --resume runs/stages/model/last.pt
 ```
 
-`last.pt` and `epoch_XXXX.pt` preserve training continuity. `best.pt` contains
+`last.pt` preserves training continuity; historical epoch copies are not written.
+`best.pt` contains
 selected weights and is for encoder transfer, evaluation and inference; it cannot
 be used as a resumption checkpoint. `--stop-after-steps N` on either training
 command provides a controlled interruption for verifying restart behavior.
@@ -281,3 +283,10 @@ Use `--plan-only` to verify inputs and partitions, or `--max-splits N` for an
 explicit partial run. See [the validation protocol](docs/validation.md) for
 the official 50-repetition warm-start protocol (split seeds 0–49), leakage
 checks, group feasibility policies, combined cell metadata inputs and outputs.
+
+Validation storage retains both selected models and all benchmark results. The
+selected VAE becomes encoder-only after Stage 1. After a split's final result
+and every referenced artifact verify, its two restart checkpoints are removed;
+unfinished splits keep their full restart state. See the
+[storage audit](docs/storage_audit.md) for the exact scope and other proposals
+that remain unimplemented.
