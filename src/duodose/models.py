@@ -1,4 +1,4 @@
-"""Reverse drug-combination dose prediction architecture and probabilistic objectives.
+"""DuoDose architecture and probabilistic objectives.
 
 All inputs are floating point batches. Cell/drug metadata have shape ``[B, N]``,
 inhibition has shape ``[B, 1]``, and transformed dose targets have shape ``[B, 2]``.
@@ -236,7 +236,7 @@ class MixtureParameters:
         return (self.weights.unsqueeze(-1) * self.means).sum(dim=1)
 
 
-class ReverseDoseModel(nn.Module):
+class DuoDoseModel(nn.Module):
     """Exact two-path architecture with a permanently frozen VAE encoder.
 
     A supplied encoder is copied, leaving the standalone VAE unchanged. Omitting
@@ -291,7 +291,7 @@ class ReverseDoseModel(nn.Module):
         self.mean_head = nn.Linear(fusion_dim, 2 * components)
         self.covariance_head = nn.Linear(fusion_dim, 3 * components)
 
-    def train(self, mode: bool = True) -> ReverseDoseModel:
+    def train(self, mode: bool = True) -> DuoDoseModel:
         """Set trainable modules' mode while keeping the VAE encoder in eval."""
         super().train(mode)
         self.vae_encoder.eval()

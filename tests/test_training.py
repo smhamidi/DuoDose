@@ -13,10 +13,10 @@ import pytest
 import torch
 from torch.utils.data import Dataset
 
-from reverse_dose import training
-from reverse_dose.config import ExperimentConfig, TrainingConfig
-from reverse_dose.models import ModelConfig, VAEConfig, vae_loss
-from reverse_dose.utils import load_checkpoint, sha256_file
+from duodose import training
+from duodose.config import ExperimentConfig, TrainingConfig
+from duodose.models import ModelConfig, VAEConfig, vae_loss
+from duodose.utils import load_checkpoint, sha256_file
 
 
 class SyntheticResponses(Dataset):

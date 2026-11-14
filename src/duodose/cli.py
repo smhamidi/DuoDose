@@ -1,6 +1,6 @@
-"""Executable lifecycle for reproducible experiments.
+"""DuoDose: executable lifecycle for reproducible dose-prediction experiments.
 
-Run ``reverse-dose --help`` for stages. Relative paths resolve from the working
+Run ``duodose --help`` for stages. Relative paths resolve from the working
 directory. Commands refuse raw-data output paths and artifact overwrites.
 """
 
@@ -224,7 +224,7 @@ def _common_config(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build discoverable commands without side effects."""
-    parser = argparse.ArgumentParser(prog="reverse-dose", description=__doc__)
+    parser = argparse.ArgumentParser(prog="duodose", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     validation = sub.add_parser(
         "validate", help="Run all six split-local two-stage validation benchmarks"

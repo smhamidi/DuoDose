@@ -1,4 +1,4 @@
-# Evaluation assessment protocol
+# DuoDose evaluation assessment protocol
 
 The assessment reports coordinate density, target achievement, uncertainty and robustness using measured response assays and the [model architecture](architecture.md). Recorded outcomes are in [evaluation results](evaluation_results.md).
 

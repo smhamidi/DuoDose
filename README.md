@@ -1,6 +1,6 @@
-# Reverse drug-combination dose prediction
+# DuoDose
 
-This project implements the [model architecture](docs/architecture.md): an
+DuoDose implements the [model architecture](docs/architecture.md): an
 independently trained, frozen cell-metadata VAE encoder, shared drug encoding,
 two-coordinate tensor factorization, a shared deep branch, and a correlated
 bivariate mixture density network. Given a cell, Drug A, Drug B and target
@@ -22,8 +22,8 @@ environment uses Python 3.12 and CPU. Install the dependencies recorded in `uv.l
 
 ```bash
 uv sync --extra dev --locked
-uv run reverse-dose --help
-uv run reverse-dose inspect --config configs/astra_zeneca.yaml
+uv run duodose --help
+uv run duodose inspect --config configs/astra_zeneca.yaml
 uv run pytest -q
 ```
 
@@ -75,7 +75,7 @@ than silently reducing the selected cohort.
 Perform the short real-source integration check:
 
 ```bash
-uv run reverse-dose run --config configs/astra_zeneca_smoke.yaml --run-dir runs/integration
+uv run duodose run --config configs/astra_zeneca_smoke.yaml --run-dir runs/integration
 ```
 
 The smoke configuration uses 240 systematically selected matrices, small feature
@@ -85,7 +85,7 @@ artifact generation; they are not scientific performance estimates.
 Train the default model with:
 
 ```bash
-uv run reverse-dose run --config configs/astra_zeneca.yaml --run-dir runs/default
+uv run duodose run --config configs/astra_zeneca.yaml --run-dir runs/default
 ```
 
 `run` prepares the source tables and expression, constructs grouped splits and
@@ -101,8 +101,8 @@ covariance collapse on cell-disjoint splits.
 Resume a run created with the current schema without changing its settings:
 
 ```bash
-uv run reverse-dose run --config configs/astra_zeneca_smoke.yaml --run-dir runs/integration --resume
-uv run reverse-dose run --config configs/astra_zeneca.yaml --run-dir runs/default --resume
+uv run duodose run --config configs/astra_zeneca_smoke.yaml --run-dir runs/integration --resume
+uv run duodose run --config configs/astra_zeneca.yaml --run-dir runs/default --resume
 ```
 
 SIGINT/SIGTERM requests checkpoint creation after the active minibatch completes.
@@ -119,15 +119,15 @@ before reuse. Use a separate output directory whenever experiment settings chang
 Every stage has an executable entry point. For explicit artifact paths:
 
 ```bash
-uv run reverse-dose preprocess --config configs/astra_zeneca.yaml \
+uv run duodose preprocess --config configs/astra_zeneca.yaml \
   --source-dir dataset/processed/AstraZeneca–DREAM/dose_response/manual
-uv run reverse-dose extract-expression --config configs/astra_zeneca.yaml
-uv run reverse-dose prepare --config configs/astra_zeneca.yaml \
+uv run duodose extract-expression --config configs/astra_zeneca.yaml
+uv run duodose prepare --config configs/astra_zeneca.yaml \
   --source-dir dataset/processed/AstraZeneca–DREAM/dose_response/manual \
   --data-dir dataset/splits/AstraZeneca–DREAM/manual
-uv run reverse-dose train-vae --config configs/astra_zeneca.yaml \
+uv run duodose train-vae --config configs/astra_zeneca.yaml \
   --data-dir dataset/splits/AstraZeneca–DREAM/manual --run-dir runs/stages
-uv run reverse-dose train --config configs/astra_zeneca.yaml \
+uv run duodose train --config configs/astra_zeneca.yaml \
   --data-dir dataset/splits/AstraZeneca–DREAM/manual --run-dir runs/stages \
   --vae-checkpoint runs/stages/vae/best.pt
 ```
@@ -140,7 +140,7 @@ resolved prepared path for a pipeline run is recorded in `runs/default/run.json`
 For an individual stage, resume with an explicit checkpoint:
 
 ```bash
-uv run reverse-dose train --config configs/astra_zeneca.yaml \
+uv run duodose train --config configs/astra_zeneca.yaml \
   --data-dir dataset/splits/AstraZeneca–DREAM/manual --run-dir runs/stages \
   --vae-checkpoint runs/stages/vae/best.pt \
   --resume runs/stages/model/last.pt
@@ -157,12 +157,12 @@ Use the prepared path recorded by the completed pipeline:
 
 ```bash
 PREPARED_DATA=$(uv run python -c 'import json; print(json.load(open("runs/default/run.json"))["data_dir"])')
-uv run reverse-dose evaluate --config configs/astra_zeneca.yaml \
+uv run duodose evaluate --config configs/astra_zeneca.yaml \
   --data-dir "$PREPARED_DATA" --checkpoint runs/default/model/best.pt \
   --split test --output runs/default/evaluation/test_recheck
-uv run reverse-dose export --data-dir "$PREPARED_DATA" \
+uv run duodose export --data-dir "$PREPARED_DATA" \
   --checkpoint runs/default/model/best.pt --output runs/default/export
-uv run reverse-dose predict --bundle runs/default/export \
+uv run duodose predict --bundle runs/default/export \
   --cell A549 --drug-a AKT_1 --drug-b MAP2K_1 --inhibition 0.5 \
   --samples 1000 --seed 42 --grid-size 100 --output runs/default/prediction_a549
 ```
@@ -182,7 +182,7 @@ Gaussian predictions are not clipped or renormalized to the plotted rectangle.
 For a cell absent from training, supply its measured expression:
 
 ```bash
-uv run reverse-dose predict --bundle runs/default/export \
+uv run duodose predict --bundle runs/default/export \
   --cell my_new_cell --expression my_new_cell_tpm.csv \
   --drug-a AKT_1 --drug-b MAP2K_1 --inhibition 0.5 \
   --samples 1000 --grid-size 100 --output runs/default/prediction_new_cell
@@ -202,14 +202,14 @@ Reassess completed, frozen checkpoints without retraining or overwriting their
 original evaluations:
 
 ```bash
-uv run --frozen reverse-dose assess-suite --suite runs/five_split_two_train_seed_run \
+uv run --frozen duodose assess-suite --suite runs/five_split_two_train_seed_run \
   --output runs/suite_assessment
 ```
 
 Run a frozen Cartesian design with **independent** partition and training seeds:
 
 ```bash
-uv run --frozen reverse-dose experiments --config configs/astra_zeneca.yaml \
+uv run --frozen duodose experiments --config configs/astra_zeneca.yaml \
   --output runs/factorial --split-seeds 42 43 44 45 46 \
   --training-seeds 42 43 --protocols cell cell_pair
 ```
@@ -272,9 +272,9 @@ Run split-local VAE training, frozen-encoder main training, unified metrics,
 reference baselines and publication reports across all three datasets:
 
 ```bash
-reverse-dose validate --suite configs/validation.yaml --output runs/validation
+duodose validate --suite configs/validation.yaml --output runs/validation
 # Resume interrupted stages and reuse verified completed splits:
-reverse-dose validate --suite configs/validation.yaml --output runs/validation --resume
+duodose validate --suite configs/validation.yaml --output runs/validation --resume
 ```
 
 Use `--plan-only` to verify inputs and partitions, or `--max-splits N` for an

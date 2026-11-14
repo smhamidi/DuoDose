@@ -9,7 +9,7 @@ import pytest
 import torch
 from scipy.special import ndtr
 
-from reverse_dose.assessment import (
+from duodose.assessment import (
     cluster_interval,
     density_rows,
     matrix_design,
@@ -17,11 +17,11 @@ from reverse_dose.assessment import (
     select_target_grid,
     target_window_mask,
 )
-from reverse_dose.config import EvaluationConfig
-from reverse_dose.data import DoseTransform
-from reverse_dose.experiments import factorial_design
-from reverse_dose.models import MixtureParameters
-from reverse_dose.utils import atomic_json, sha256_file
+from duodose.config import EvaluationConfig
+from duodose.data import DoseTransform
+from duodose.experiments import factorial_design
+from duodose.models import MixtureParameters
+from duodose.utils import atomic_json, sha256_file
 from test_preprocess import write_matrix
 
 

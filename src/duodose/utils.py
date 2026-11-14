@@ -200,7 +200,7 @@ def environment_info() -> dict[str, Any]:
     """Capture runtime versions and source code hashes for reproducibility."""
     packages = {}
     for name in (
-        "reverse-dose",
+        "DuoDose",
         "torch",
         "numpy",
         "pandas",

@@ -16,7 +16,7 @@ from sklearn.linear_model import Ridge
 
 from ..config import load_config
 from ..data import _atomic_npz, _atomic_parquet, extract_expression
-from ..models import ReverseDoseModel
+from ..models import DuoDoseModel
 from ..preprocess import preprocess_sources
 from ..training import _state_fingerprint, train_stage
 from ..utils import (
@@ -166,7 +166,7 @@ def _seed(base: int, benchmark: str, repetition: int, fold: int, dataset: str = 
 @torch.no_grad()
 def predict(bundle, config, checkpoint: Path, indices: np.ndarray):
     device = resolve_device(config.device)
-    model = ReverseDoseModel(
+    model = DuoDoseModel(
         bundle.cell_features.shape[1], bundle.drug_features.shape[1], config.vae, config.model
     ).to(device)
     saved = load_checkpoint(checkpoint)

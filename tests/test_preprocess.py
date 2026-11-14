@@ -14,7 +14,7 @@ from openpyxl import Workbook, load_workbook
 import pandas as pd
 import pytest
 
-from reverse_dose.preprocess import (
+from duodose.preprocess import (
     INHIBITION_QUALITY_MAX,
     INHIBITION_QUALITY_MIN,
     INHIBITION_QUALITY_REASON,
@@ -27,7 +27,7 @@ from reverse_dose.preprocess import (
     resolve_smiles,
     response_quality_control,
 )
-from reverse_dose.layout import DatasetPaths
+from duodose.layout import DatasetPaths
 
 
 def write_matrix(
@@ -373,8 +373,8 @@ def test_pubchem_exact_cid_cache_is_verified_and_offline(
         calls.append((request, timeout))
         return io.BytesIO(payload)
 
-    monkeypatch.setattr("reverse_dose.preprocess.urllib.request.urlopen", fetch)
-    monkeypatch.setattr("reverse_dose.preprocess.time.sleep", lambda _: None)
+    monkeypatch.setattr("duodose.preprocess.urllib.request.urlopen", fetch)
+    monkeypatch.setattr("duodose.preprocess.time.sleep", lambda _: None)
     smiles, manifest, files = resolve_pubchem_cid(702, tmp_path)
     assert smiles == "CCO"
     assert manifest["requested_cid"] == 702
@@ -395,7 +395,7 @@ def test_pubchem_rejects_wrong_cid_and_never_commits(
         {"PropertyTable": {"Properties": [{"CID": 999, "SMILES": "CCO"}]}}
     ).encode()
     monkeypatch.setattr(
-        "reverse_dose.preprocess.urllib.request.urlopen",
+        "duodose.preprocess.urllib.request.urlopen",
         lambda *args, **kwargs: io.BytesIO(payload),
     )
     with pytest.raises(ValueError, match="exact requested CID"):
@@ -416,10 +416,10 @@ def test_pubchem_release_precedence_and_explicit_offline_mode(
         {"PropertyTable": {"Properties": [{"CID": 702, "SMILES": "CCO"}]}}
     ).encode()
     monkeypatch.setattr(
-        "reverse_dose.preprocess.urllib.request.urlopen",
+        "duodose.preprocess.urllib.request.urlopen",
         lambda *args, **kwargs: io.BytesIO(payload),
     )
-    monkeypatch.setattr("reverse_dose.preprocess.time.sleep", lambda _: None)
+    monkeypatch.setattr("duodose.preprocess.time.sleep", lambda _: None)
     resolved, _, _, paths = build_drug_features(raw_dataset, 32, 2, resolve_pubchem=True)
     row = resolved.set_index("drug_id").loc["Unsupported"]
     assert row.supported

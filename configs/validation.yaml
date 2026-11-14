@@ -1,4 +1,4 @@
-# Run: reverse-dose validate --suite configs/validation.yaml --output runs/validation
+# Run: duodose validate --suite configs/validation.yaml --output runs/validation
 # Paths resolve from the working directory, as with the dataset configurations.
 settings:
   seed: 42

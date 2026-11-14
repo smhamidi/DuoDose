@@ -25,7 +25,7 @@ from torch.utils.data import Dataset, default_collate
 
 from .config import ExperimentConfig, TrainingConfig
 from .data import DataBundle
-from .models import ReverseDoseModel, VariationalAutoencoder, mixture_nll, vae_loss
+from .models import DuoDoseModel, VariationalAutoencoder, mixture_nll, vae_loss
 from .utils import (
     atomic_json,
     atomic_torch_save,
@@ -182,7 +182,7 @@ def make_model(
         vae = VariationalAutoencoder(cell_dim, config.vae)
         vae.load_state_dict(checkpoint["model_state"], strict=True)
         encoder = copy.deepcopy(vae.encoder)
-    return ReverseDoseModel(
+    return DuoDoseModel(
         cell_dim,
         bundle.drug_features.shape[1],
         config.vae,

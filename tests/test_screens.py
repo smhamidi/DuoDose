@@ -14,16 +14,16 @@ import pandas as pd
 import pytest
 from rdkit import Chem
 
-from reverse_dose.assessment import matrix_design
-from reverse_dose.cli import artifact_paths, run
-from reverse_dose.config import config_from_dict, load_config
-from reverse_dose.data import DataBundle, DoseTransform, ExpressionTransform
-from reverse_dose.downloads import fetch_file, select_pubchem_cid, verify_downloads
-from reverse_dose.layout import DatasetPaths
-from reverse_dose.preprocess import preprocess_sources
-from reverse_dose.screen_metadata import map_screen_cells
-from reverse_dose.screen_readers import read_almanac
-from reverse_dose.utils import atomic_json, sha256_file
+from duodose.assessment import matrix_design
+from duodose.cli import artifact_paths, run
+from duodose.config import config_from_dict, load_config
+from duodose.data import DataBundle, DoseTransform, ExpressionTransform
+from duodose.downloads import fetch_file, select_pubchem_cid, verify_downloads
+from duodose.layout import DatasetPaths
+from duodose.preprocess import preprocess_sources
+from duodose.screen_metadata import map_screen_cells
+from duodose.screen_readers import read_almanac
+from duodose.utils import atomic_json, sha256_file
 
 
 def _references(root: Path) -> None:
@@ -329,7 +329,7 @@ def test_independent_training_evaluation_export_contract(
     metrics = json.loads((tmp_path / "run/evaluation/test/metrics.json").read_text())
     assert metrics["target_achievement"]["matrices"] > 0
     assert not (DatasetPaths(root, "Reference").splits).exists()
-    from reverse_dose.inference import Predictor, export_model
+    from duodose.inference import Predictor, export_model
 
     exported = tmp_path / "export"
     export_model(bundle.path, Path(result["model_checkpoint"]), exported, root)
@@ -376,7 +376,7 @@ def test_external_evaluation_reuses_training_state_and_reports_exposure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from reverse_dose.transfer import ExternalBundle, evaluate_external
+    from duodose.transfer import ExternalBundle, evaluate_external
 
     root = tmp_path / "dataset"
     _references(root)
@@ -404,7 +404,7 @@ def test_external_evaluation_reuses_training_state_and_reports_exposure(
     config = config_from_dict(values)
     result = run(config, tmp_path / "trained")
     training = DataBundle(Path(result["data_dir"]))
-    from reverse_dose.training import train_stage
+    from duodose.training import train_stage
 
     wrong = config_from_dict(config.to_dict())
     wrong.dataset_name = "Wrong Dataset"

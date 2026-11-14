@@ -12,14 +12,14 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from reverse_dose.data import (
+from duodose.data import (
     DataBundle,
     DoseTransform,
     ExpressionTransform,
     extract_expression,
     prepare_dataset,
 )
-from reverse_dose.preprocess import response_quality_control
+from duodose.preprocess import response_quality_control
 
 
 def _refresh_manifest(directory: Path, manifest: str, key: str) -> None:

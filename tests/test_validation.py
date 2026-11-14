@@ -6,10 +6,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from reverse_dose.config import ExperimentConfig
-from reverse_dose.validation.data import Corpus, SplitBundle
-from reverse_dose.validation.evaluator import Evaluator, regression_metrics
-from reverse_dose.validation.splits import Split, audit_split, benchmark_splits, inhibition_bins
+from duodose.config import ExperimentConfig
+from duodose.validation.data import Corpus, SplitBundle
+from duodose.validation.evaluator import Evaluator, regression_metrics
+from duodose.validation.splits import Split, audit_split, benchmark_splits, inhibition_bins
 
 
 def settings(**updates):
@@ -157,7 +157,7 @@ def test_regression_r2_is_uniform_coordinate_average():
 
 
 def test_sparse_bins_merge_without_discarding_rows():
-    from reverse_dose.validation.splits import stratification_labels, stratified_folds
+    from duodose.validation.splits import stratification_labels, stratified_folds
 
     labels = np.array([-20] + [0] * 10 + [1] * 10 + [30])
     merged, mapping = stratification_labels(labels, 5)
@@ -172,8 +172,8 @@ def test_sparse_bins_merge_without_discarding_rows():
 
 def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monkeypatch):
     import yaml
-    from reverse_dose.validation import runner
-    from reverse_dose.utils import read_json
+    from duodose.validation import runner
+    from duodose.utils import read_json
 
     source = corpus()
     configs = []
@@ -250,7 +250,7 @@ def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monk
 
 
 def test_pair_assignment_repairs_coverage_without_dropping_groups():
-    from reverse_dose.validation.splits import repair_pair_assignment
+    from duodose.validation.splits import repair_pair_assignment
 
     unique = np.array(["a\x1fb", "a\x1fc", "b\x1fc", "c\x1fd", "d\x1fe", "e\x1ff", "d\x1ff"])
     inverse = np.repeat(np.arange(len(unique)), 10)
@@ -285,8 +285,8 @@ def test_combined_metadata_transform_is_fitted_on_training_cells_only():
 
 def test_official_warm_protocol_uses_fifty_repetitions_and_seeds_zero_to_49():
     from sklearn.model_selection import KFold
-    from reverse_dose.validation.runner import DEFAULTS
-    from reverse_dose.validation.splits import stratified_folds
+    from duodose.validation.runner import DEFAULTS
+    from duodose.validation.splits import stratified_folds
 
     c, s = corpus(), settings()
     assert DEFAULTS["repetitions"] == 50
@@ -315,10 +315,10 @@ def test_official_warm_protocol_uses_fifty_repetitions_and_seeds_zero_to_49():
 
 def test_weighted_likelihood_changes_only_training_objective():
     import torch
-    from reverse_dose.models import ModelConfig, ReverseDoseModel, VAEConfig, mixture_nll
-    from reverse_dose.training import _loss
+    from duodose.models import ModelConfig, DuoDoseModel, VAEConfig, mixture_nll
+    from duodose.training import _loss
 
-    model = ReverseDoseModel(
+    model = DuoDoseModel(
         3,
         2,
         VAEConfig(hidden_dims=(4,), latent_dim=2),

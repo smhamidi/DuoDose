@@ -5,10 +5,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from reverse_dose.config import ExperimentConfig
-from reverse_dose.experiments import run_factorial
-from reverse_dose.reporting import summarize_records
-from reverse_dose.utils import atomic_json, read_json, sha256_file
+from duodose.config import ExperimentConfig
+from duodose.experiments import run_factorial
+from duodose.reporting import summarize_records
+from duodose.utils import atomic_json, read_json, sha256_file
 
 
 def test_factorial_variability_separates_axes_without_pooling_protocols(tmp_path: Path) -> None:
@@ -44,7 +44,7 @@ def test_factorial_variability_separates_axes_without_pooling_protocols(tmp_path
 def test_factorial_resume_keeps_seeds_and_rejects_changed_design(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from reverse_dose import cli, experiments
+    from duodose import cli, experiments
 
     calls = []
     interrupted = False
@@ -88,7 +88,7 @@ def test_factorial_resume_keeps_seeds_and_rejects_changed_design(
 def test_reference_reuse_applies_frozen_evaluation_settings_and_checks_sources(
     tmp_path: Path, monkeypatch
 ) -> None:
-    from reverse_dose import cli, experiments
+    from duodose import cli, experiments
 
     config = ExperimentConfig(dataset_root=str(tmp_path / "dataset"))
     reference = tmp_path / "references" / "run"

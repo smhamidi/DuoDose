@@ -376,7 +376,7 @@ def resolve_pubchem_cid(
         url,
         headers={
             "Accept": "application/json",
-            "User-Agent": "reverse-dose/0.1 research-identifier-resolution",
+            "User-Agent": "DuoDose/0.1 research-identifier-resolution",
         },
     )
     payload: bytes | None = None

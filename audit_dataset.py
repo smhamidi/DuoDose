@@ -55,7 +55,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from reverse_dose.layout import DEFAULT_DATASET_NAME, DatasetPaths
+from duodose.layout import DEFAULT_DATASET_NAME, DatasetPaths
 
 # =============================================================================
 # Configuration

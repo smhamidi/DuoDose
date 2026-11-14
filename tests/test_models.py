@@ -7,10 +7,10 @@ import pytest
 import torch
 from torch.distributions import Categorical, MixtureSameFamily, MultivariateNormal
 
-from reverse_dose.models import (
+from duodose.models import (
     MixtureParameters,
     ModelConfig,
-    ReverseDoseModel,
+    DuoDoseModel,
     VAEConfig,
     VariationalAutoencoder,
     mixture_log_prob,
@@ -20,9 +20,9 @@ from reverse_dose.models import (
 )
 
 
-def small_model() -> ReverseDoseModel:
+def small_model() -> DuoDoseModel:
     torch.manual_seed(19)
-    return ReverseDoseModel(
+    return DuoDoseModel(
         cell_dim=7,
         drug_dim=5,
         vae_config=VAEConfig(hidden_dims=(9,), latent_dim=3),
@@ -129,13 +129,13 @@ def test_frozen_encoder_stays_frozen_but_downstream_learns() -> None:
 def test_encoder_transfer_copies_and_checks_configuration() -> None:
     config = VAEConfig(hidden_dims=(9,), latent_dim=3)
     vae = VariationalAutoencoder(7, config)
-    model = ReverseDoseModel(7, 5, config, ModelConfig(), vae.encoder)
+    model = DuoDoseModel(7, 5, config, ModelConfig(), vae.encoder)
     assert model.vae_encoder is not vae.encoder
     assert all(parameter.requires_grad for parameter in vae.encoder.parameters())
     assert not hasattr(model, "decoder")
     torch.testing.assert_close(model.vae_encoder(inputs()[0])[0], vae.encode_mean(inputs()[0]))
     with pytest.raises(ValueError, match="incompatible"):
-        ReverseDoseModel(8, 5, config, ModelConfig(), vae.encoder)
+        DuoDoseModel(8, 5, config, ModelConfig(), vae.encoder)
 
 
 def test_unrestricted_head_does_not_claim_final_swap_equivariance() -> None:

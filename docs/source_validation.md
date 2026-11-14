@@ -1,4 +1,4 @@
-# Complete source validation
+# DuoDose source validation
 
 Both corrected-matrix releases were fully parsed with the source schema.
 The runs used the default source policies, exact released PubChem identifier
@@ -28,8 +28,8 @@ retrieval provenance. Use the CLI to resolve the destination for each source pol
 Reproduce source preparation through the documented CLI:
 
 ```bash
-uv run reverse-dose preprocess --config configs/astra_zeneca.yaml
-uv run reverse-dose preprocess --config configs/astra_zeneca_oi_source_comparison.yaml
+uv run duodose preprocess --config configs/astra_zeneca.yaml
+uv run duodose preprocess --config configs/astra_zeneca_oi_source_comparison.yaml
 ```
 
 Standalone preparation writes persistent logs to

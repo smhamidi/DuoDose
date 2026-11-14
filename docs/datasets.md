@@ -1,4 +1,4 @@
-# Independent dataset workflows
+# DuoDose dataset workflows
 
 Three independent response datasets are supported. No command pools response
 tables across them. Each has its own source artifacts, splits, fitted expression
@@ -21,8 +21,8 @@ Acquisition is an explicit step; preprocessing and training never download or
 modify raw data:
 
 ```bash
-uv run reverse-dose fetch-official --config configs/nci_almanac.yaml
-uv run reverse-dose fetch-official --config configs/oneil.yaml
+uv run duodose fetch-official --config configs/nci_almanac.yaml
+uv run duodose fetch-official --config configs/oneil.yaml
 ```
 
 Files are stored under `dataset/raw/<dataset_name>/`. Existing files are never
@@ -155,13 +155,13 @@ unscorable; assessment never selects an alternative after revealing the response
 ## Inspect, prepare and train independently
 
 ```bash
-uv run reverse-dose inspect --config configs/nci_almanac.yaml
-uv run reverse-dose inspect --config configs/oneil.yaml
-uv run reverse-dose prepare --config configs/nci_almanac.yaml
-uv run reverse-dose prepare --config configs/oneil.yaml
+uv run duodose inspect --config configs/nci_almanac.yaml
+uv run duodose inspect --config configs/oneil.yaml
+uv run duodose prepare --config configs/nci_almanac.yaml
+uv run duodose prepare --config configs/oneil.yaml
 
-uv run reverse-dose run --config configs/nci_almanac.yaml --run-dir runs/nci_almanac
-uv run reverse-dose run --config configs/oneil.yaml --run-dir runs/oneil
+uv run duodose run --config configs/nci_almanac.yaml --run-dir runs/nci_almanac
+uv run duodose run --config configs/oneil.yaml --run-dir runs/oneil
 ```
 
 `inspect` verifies/generates source artifacts and writes coverage, exclusions,
@@ -183,7 +183,7 @@ After independent training, use a selected source checkpoint on another dataset:
 
 ```bash
 NCI_DATA=$(uv run python -c 'import json; print(json.load(open("runs/nci_almanac/run.json"))["data_dir"])')
-uv run reverse-dose evaluate-external \
+uv run duodose evaluate-external \
   --training-data-dir "$NCI_DATA" \
   --checkpoint runs/nci_almanac/model/best.pt \
   --target-config configs/oneil.yaml \

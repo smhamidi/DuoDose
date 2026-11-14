@@ -1,4 +1,4 @@
-# Evaluation results
+# DuoDose evaluation results
 
 The completed factorial evaluation contains twenty combinations: five partition
 seeds (42–46) × two training seeds (42,43) × two protocols. The saved

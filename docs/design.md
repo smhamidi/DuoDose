@@ -1,4 +1,4 @@
-# Design decisions
+# DuoDose design decisions
 
 The [architecture](architecture.md) defines the model components. The [protocol](protocol.md) specifies data handling, features, objectives, training settings and evaluation.
 

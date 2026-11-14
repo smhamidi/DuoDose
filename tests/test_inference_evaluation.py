@@ -14,12 +14,12 @@ import torch
 from scipy.integrate import quad
 from scipy.stats import multivariate_normal, norm
 
-from reverse_dose.config import ExperimentConfig, TrainingConfig
-from reverse_dose.data import DataBundle, prepare_dataset
-from reverse_dose.evaluation import evaluate, load_trained_model, metric_summary
-from reverse_dose.inference import Predictor, export_model, write_prediction
-from reverse_dose.models import MixtureParameters, ModelConfig, VAEConfig
-from reverse_dose.training import train_stage
+from duodose.config import ExperimentConfig, TrainingConfig
+from duodose.data import DataBundle, prepare_dataset
+from duodose.evaluation import evaluate, load_trained_model, metric_summary
+from duodose.inference import Predictor, export_model, write_prediction
+from duodose.models import MixtureParameters, ModelConfig, VAEConfig
+from duodose.training import train_stage
 from test_data import _synthetic_sources
 
 

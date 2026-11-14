@@ -1,7 +1,7 @@
-# Automated validation
+# DuoDose automated validation
 
 The validation runner wraps the existing `VariationalAutoencoder` and
-`ReverseDoseModel` classes without changing their architecture, forward pass,
+`DuoDoseModel` classes without changing their architecture, forward pass,
 MDN, or inference point estimator. The original `run`, `train`, and evaluation
 commands retain their original dose-transform and reporting conventions.
 Validation artifacts are separate and use true base-two dose coordinates.
@@ -9,19 +9,19 @@ Validation artifacts are separate and use true base-two dose coordinates.
 Run every benchmark on the three independently processed datasets:
 
 ```bash
-reverse-dose validate --suite configs/validation.yaml --output runs/validation
+duodose validate --suite configs/validation.yaml --output runs/validation
 ```
 
 Resume the identical suite, including interrupted minibatches:
 
 ```bash
-reverse-dose validate --suite configs/validation.yaml --output runs/validation --resume
+duodose validate --suite configs/validation.yaml --output runs/validation --resume
 ```
 
 Inspect input integrity and every planned partition without training:
 
 ```bash
-reverse-dose validate --suite configs/validation.yaml --output runs/validation --plan-only
+duodose validate --suite configs/validation.yaml --output runs/validation --plan-only
 ```
 
 A planned directory can subsequently be trained with `--resume`. Change the
@@ -32,7 +32,7 @@ splits and records a partial status. It does not label partial results complete.
 Regenerate figures and tables from completed splits:
 
 ```bash
-reverse-dose validation-report --suite runs/validation --output runs/validation/report
+duodose validation-report --suite runs/validation --output runs/validation/report
 ```
 
 The report command can describe a partial suite; its manifest records completed

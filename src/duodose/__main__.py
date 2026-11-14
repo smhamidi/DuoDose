@@ -1,4 +1,4 @@
-"""Support ``python -m reverse_dose``."""
+"""Support ``python -m duodose``."""
 
 from .cli import main
 

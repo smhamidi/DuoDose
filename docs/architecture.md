@@ -1,6 +1,6 @@
-# Model architecture
+# DuoDose model architecture
 
-The model predicts a correlated distribution over two drug doses from cell metadata, shared drug features and target inhibition. A separately trained VAE supplies a frozen cell encoder; paired factorization and deep branches feed a bivariate mixture density head.
+The DuoDose model predicts a correlated distribution over two drug doses from cell metadata, shared drug features and target inhibition. A separately trained VAE supplies a frozen cell encoder; paired factorization and deep branches feed a bivariate mixture density head.
 
 ## 1. Exact Inputs, Outputs, and Dimensions
 

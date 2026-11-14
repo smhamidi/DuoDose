@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from reverse_dose.cli import artifact_paths, build_parser, main
-from reverse_dose.config import config_from_dict, load_config
-from reverse_dose.layout import DEFAULT_DATASET_NAME, DatasetPaths
-from reverse_dose.utils import guard_output
+from duodose.cli import artifact_paths, build_parser, main
+from duodose.config import config_from_dict, load_config
+from duodose.layout import DEFAULT_DATASET_NAME, DatasetPaths
+from duodose.utils import guard_output
 
 
 @pytest.mark.parametrize(
@@ -124,7 +124,7 @@ def test_suite_cli_passes_independent_seed_axes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from reverse_dose import experiments
+    from duodose import experiments
 
     calls = []
 
