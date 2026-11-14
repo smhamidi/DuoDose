@@ -154,3 +154,91 @@ def test_regression_r2_is_uniform_coordinate_average():
     true = np.array([[0.0, 0.0], [1.0, 10.0], [2.0, 20.0]])
     predicted = true + 1
     assert regression_metrics(true, predicted)["r2"] == pytest.approx(1 - (3 / 2 + 3 / 200) / 2)
+
+
+def test_sparse_bins_merge_without_discarding_rows():
+    from reverse_dose.validation.splits import stratification_labels, stratified_folds
+
+    labels = np.array([-20] + [0] * 10 + [1] * 10 + [30])
+    merged, mapping = stratification_labels(labels, 5)
+    assert len(merged) == len(labels)
+    assert mapping["-20"] == mapping["0"]
+    assert mapping["30"] == mapping["1"]
+    tests = [test for _, test in stratified_folds(labels, 5, 42)]
+    assert sorted(np.concatenate(tests)) == list(range(len(labels)))
+    with pytest.raises(ValueError, match="sparse"):
+        stratified_folds(labels, 5, 42, "error")
+
+
+def test_suite_runs_all_six_benchmarks_and_resumes_three_datasets(tmp_path, monkeypatch):
+    import yaml
+    from reverse_dose.validation import runner
+    from reverse_dose.utils import read_json
+
+    source = corpus()
+    configs = []
+    for name in ["AstraZeneca–DREAM", "ONeil-Merck", "NCI-ALMANAC"]:
+        path = tmp_path / (name + ".yaml")
+        path.write_text(
+            yaml.safe_dump(
+                dict(
+                    dataset_root=str(tmp_path / "dataset"),
+                    dataset_name=name,
+                    features={"n_genes": 4},
+                    threads=1,
+                    vae={"hidden_dims": [4], "latent_dim": 2},
+                    model={
+                        "encoder_dim": 2,
+                        "encoder_hidden_dim": 4,
+                        "mf_dim": 2,
+                        "deep_hidden_dims": [4],
+                        "deep_dim": 4,
+                        "mixture_components": 1,
+                    },
+                    vae_training={"epochs": 1, "batch_size": 16},
+                    training={"epochs": 1, "batch_size": 256},
+                )
+            )
+        )
+        configs.append({"config": str(path)})
+    suite = tmp_path / "validation.yaml"
+    suite.write_text(
+        yaml.safe_dump(
+            {
+                "settings": {"repetitions": 1, "inhibition_bin_width": 0.1, "pair_folds": 3},
+                "datasets": configs,
+            }
+        )
+    )
+    monkeypatch.setattr(runner, "prepare_corpus", lambda config, entry: copy.deepcopy(source))
+    output = tmp_path / "results"
+    partial = runner.run_validation(suite, output, max_splits=1)
+    assert partial["status"] == "partial"
+    completed_path = next(output.glob("*/*/repeat_*/fold_*/*/result.json"))
+    timestamp = completed_path.stat().st_mtime_ns
+    complete = runner.run_validation(suite, output, resume=True)
+    assert complete["status"] == "complete"
+    assert complete["completed"] == 3 * (5 + 5 + 3 + 6 + 3 + 10)
+    assert completed_path.stat().st_mtime_ns == timestamp
+    assert len(list((output / "report").glob("table*.tex"))) == 4
+    assert len(list((output / "report").glob("*.pdf"))) == 5
+    assert read_json(output / "progress.json")["status"] == "complete"
+    results = [read_json(p) for p in output.glob("*/*/repeat_*/fold_*/*/result.json")]
+    assert all(r["metrics"]["encoder_unchanged"] for r in results)
+    for dataset in ["AstraZeneca–DREAM", "ONeil-Merck", "NCI-ALMANAC"]:
+        original = read_json(
+            output / dataset / "permutation/repeat_000/fold_0000/original/result.json"
+        )
+        modified = read_json(
+            output / dataset / "permutation/repeat_000/fold_0000/modified/result.json"
+        )
+        assert (
+            original["metrics"]["encoder_state_sha256"]
+            == modified["metrics"]["encoder_state_sha256"]
+        )
+    # Tampering cannot be silently accepted as a completed cached result.
+    prediction = completed_path.parent / "predictions.parquet"
+    with prediction.open("ab") as handle:
+        handle.write(b"tamper")
+    with pytest.raises(ValueError, match="artifact changed"):
+        runner.run_validation(suite, output, resume=True)

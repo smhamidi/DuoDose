@@ -226,6 +226,24 @@ def build_parser() -> argparse.ArgumentParser:
     """Build discoverable commands without side effects."""
     parser = argparse.ArgumentParser(prog="reverse-dose", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    validation = sub.add_parser(
+        "validate", help="Run all six split-local two-stage validation benchmarks"
+    )
+    validation.add_argument("--suite", type=Path, default=Path("configs/validation.yaml"))
+    validation.add_argument("--output", type=Path, required=True)
+    validation.add_argument("--resume", action="store_true")
+    validation.add_argument(
+        "--plan-only", action="store_true", help="Verify inputs and every split without training"
+    )
+    validation.add_argument(
+        "--max-splits", type=int, help="Explicit partial run; resume to finish the suite"
+    )
+    report = sub.add_parser(
+        "validation-report", help="Regenerate tables and figures from completed validation splits"
+    )
+    report.add_argument("--suite", type=Path, required=True, help="Validation output directory")
+    report.add_argument("--output", type=Path, required=True)
+    report.add_argument("--baseline-curves", type=Path)
     inspect = sub.add_parser(
         "inspect", help="Read audit, cell mapping and compute/runtime information"
     )
@@ -361,6 +379,25 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     setup_logging()
     try:
+        if args.command == "validate":
+            from .validation.runner import run_validation
+
+            result = run_validation(
+                args.suite,
+                args.output,
+                resume=args.resume,
+                plan_only=args.plan_only,
+                max_splits=args.max_splits,
+            )
+            LOGGER.info("Validation: %s", result)
+            return
+        if args.command == "validation-report":
+            from .validation.visualize_and_report import generate_report
+
+            generate_report(
+                args.suite, args.output, str(args.baseline_curves) if args.baseline_curves else None
+            )
+            return
         if args.command == "evaluate-external":
             from .transfer import evaluate_external
 

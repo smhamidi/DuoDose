@@ -1,0 +1,22 @@
+# Run: reverse-dose validate --suite configs/validation.yaml --output runs/validation
+# Paths resolve from the working directory, as with the dataset configurations.
+settings:
+  seed: 42
+  benchmarks: [warm_ic50, warm_full, cold_drug, cold_cell, cold_pair, permutation]
+  repetitions: 30  # Set 50 or 100 for longer repeated full-range CV.
+  inhibition_bin_width: 0.05
+  pair_folds: 5
+  pair_split_seed: 42
+  inner_folds: 5
+  weighted_loss: true
+  cell_features: expression  # Or expression_mutation_cnv; requires archives below.
+  grid_scale: original  # Euclidean nearest measured pair in µM; log2 is opt-in.
+  tolerance: 0.05
+  tolerances: [0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.10]
+datasets:
+  - config: configs/astra_zeneca.yaml
+    # fold_map: baseline/astra_folds.csv  # observation_id,fold (0..4); exact A.
+    # mutation: features/mutation.npz    # model_ids,feature_ids,values
+    # cnv: features/cnv.npz             # model_ids,feature_ids,values
+  - config: configs/oneil.yaml
+  - config: configs/nci_almanac.yaml

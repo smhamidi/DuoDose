@@ -13,7 +13,7 @@ from torch.utils.data import Dataset
 from ..config import ExperimentConfig
 from ..data import ExpressionTransform, _verify_files
 from ..utils import fingerprint, read_json, sha256_file
-from .splits import Split, inhibition_bins, stratified_folds
+from .splits import Split, inhibition_bins, pairs, stratified_folds, stratification_labels
 
 
 @dataclass
@@ -54,6 +54,7 @@ class Corpus:
         rows = rows.loc[(rows.dose_a_um > 0) & (rows.dose_b_um > 0)].reset_index(drop=True)
         if not len(rows):
             raise ValueError("No positive-dose combination records for log2 training")
+        rows["unordered_pair"] = pairs(rows)
         cells = pd.read_parquet(source / "cells.parquet")
         cells = cells.set_index("cell_id").loc[sorted(set(rows.cell_id))].reset_index()
         if cells.cell_id.duplicated().any() or cells.model_id.duplicated().any():
@@ -141,7 +142,8 @@ class SplitBundle:
         labels = inhibition_bins(
             outer_train.inhibition.to_numpy(), settings["inhibition_bin_width"]
         )
-        fit, validation = next(stratified_folds(labels, settings["inner_folds"], seed))
+        policy = settings.get("sparse_bins", "merge_adjacent")
+        fit, validation = next(stratified_folds(labels, settings["inner_folds"], seed, policy))
         self.fit_indices, self.validation_indices = split.train[fit], split.train[validation]
         self.observations["split"] = "test"
         self.observations.loc[self.fit_indices, "split"] = "train"
@@ -231,6 +233,9 @@ class SplitBundle:
         else:
             self.swap_mask = np.zeros(len(self.observations), dtype=bool)
         self.audit = {
+            "inner_stratification_bin_mapping": stratification_labels(
+                labels, settings["inner_folds"], policy
+            )[1],
             "outer_train_cells": corpus.cells.cell_id.iloc[outer_cells].tolist(),
             "vae_fit_cells": corpus.cells.cell_id.iloc[vae_fit].tolist(),
             "vae_validation_cells": corpus.cells.cell_id.iloc[vae_val].tolist(),
