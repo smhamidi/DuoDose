@@ -15,6 +15,8 @@ The [assessment protocol](docs/evaluation_assessment.md),
 [evaluation results](docs/evaluation_results.md) and
 [source validation](docs/source_validation.md) describe evaluation and provenance.
 
+See the project background and evaluation summary in the [DuoDose portfolio write-up](https://smhamidi.com/projects/duodose).
+
 ## Install and inspect
 
 Run commands from this repository root. Python 3.11–3.14 is supported; the reference
